@@ -1,0 +1,13 @@
+Required modules:
+
+fastapi
+uvicorn
+pillow
+mss
+psutil
+pyautogui
+pygetwindow
+qrcode
+screen-brightness-control
+pydantic
+vgamepad

@@ -551,12 +551,31 @@ async def upload_file(file: UploadFile = File(...)):
     finally:
         await file.close()
 
+    print(f"[Upload] Saved file: {dest} ({round(total / 1024, 1)} KB)")
     return {
         "message": f"Saved {dest.name} ({round(total / 1024, 1)} KB)",
         "filename": dest.name,
         "path": str(dest),
         "bytes": total,
     }
+
+
+@app.post("/api/open_uploads", dependencies=[Depends(require_auth)])
+def open_uploads_folder():
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        if IS_WINDOWS:
+            os.startfile(str(UPLOAD_DIR))  # type: ignore[attr-defined]
+        elif IS_MAC:
+            subprocess.Popen(["open", str(UPLOAD_DIR)])
+        else:
+            subprocess.Popen(["xdg-open", str(UPLOAD_DIR)])
+        return {"message": f"Opened {UPLOAD_DIR}", "path": str(UPLOAD_DIR)}
+    except Exception as exc:
+        return JSONResponse(
+            status_code=500,
+            content={"message": f"Could not open folder: {exc}", "path": str(UPLOAD_DIR)},
+        )
 
 
 # ---------------------------------------------------------------------------

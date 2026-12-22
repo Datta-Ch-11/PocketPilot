@@ -216,6 +216,18 @@
     .pin-err { color: var(--danger); font-size: 12px; min-height: 18px; margin-top: 8px; }
     .muted { color: var(--muted); font-size: 12px; }
     .hint { color: #777; font-size: 11px; margin-top: 4px; }
+    .warn-box {
+      display: none;
+      background: #3a2b14;
+      color: #ffd166;
+      border: 1px solid #6b4c1b;
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 11px;
+      margin-bottom: 8px;
+      line-height: 1.4;
+    }
+    .warn-box.show { display: block; }
   </style>
 </head>
 <body>
@@ -358,6 +370,7 @@
   <div id="airView" class="panel">
     <div class="card">
       <div class="title"><span>AIR MOUSE</span><span id="ar">Off</span></div>
+      <div id="airWarn" class="warn-box">No motion sensor data received. On HTTP LAN URLs, enable <b>chrome://flags → Insecure origins treated as secure</b> for this exact URL (or use HTTPS).</div>
       <div class="g2 mb8">
         <button class="acc" id="atog" onclick="togAir()">🪄 Start Air Mouse</button>
         <button onclick="recenterAir()">🎯 Recenter</button>
@@ -371,7 +384,7 @@
         <button style="padding:22px" onclick="ms('left_click')">Left Click</button>
         <button style="padding:22px" onclick="ms('right_click')">Right Click</button>
       </div>
-      <div class="hint">Tip: On mobile browsers, gyroscope requires HTTPS or Chrome's insecure-origins flag.</div>
+      <div id="airSensorInfo" class="hint">Sensor: idle</div>
     </div>
     <div class="card">
       <div class="title">PRESENTATION SLIDES</div>
@@ -386,8 +399,10 @@
 
   <!-- Gamepad View -->
   <div id="gameView" class="panel">
+    <div id="gpWarn" class="warn-box">Virtual Xbox 360 gamepad is <b>Off</b> on this PC. Install <b>vgamepad</b> and the <b>ViGEmBus driver</b> on Windows, then restart PocketPilot.</div>
     <div class="card">
       <div class="title"><span>GYRO STEER</span><span id="gr">Off</span></div>
+      <div id="gyroWarn" class="warn-box">No motion sensor data received. Enable Chrome's <b>insecure origins</b> flag for this URL (or use HTTPS) for tilt steering.</div>
       <div class="steer-bar"><div id="steerThumb" class="steer-thumb"></div></div>
       <div class="g2 mb8">
         <button class="acc" id="gtog" onclick="togGyro()">🎡 Start Tilt</button>
@@ -398,6 +413,7 @@
         <input id="gyroRange" type="range" min="15" max="60" step="5" value="35">
         <span id="gyroRangeVal" class="muted" style="min-width:30px">35°</span>
       </div>
+      <div id="gyroSensorInfo" class="hint mb8">Sensor: idle</div>
       <div class="g2 mb6">
         <button class="gp-btn" data-gp="LB">LB</button>
         <button class="gp-btn" data-gp="RB">RB</button>
@@ -445,7 +461,10 @@
       <div class="row mb8">
         <input type="file" id="fileInput">
       </div>
-      <button class="acc" style="width:100%" onclick="uploadFile()">⬆️ Upload to PC</button>
+      <div class="g2">
+        <button class="acc" onclick="uploadFile()">⬆️ Upload to PC</button>
+        <button onclick="openUploads()">📂 Open Folder</button>
+      </div>
       <div id="uploadStatus" class="hint">Max size: 50 MB</div>
     </div>
 
@@ -550,6 +569,7 @@
         document.getElementById('featInfo').innerText =
           `Host: ${f.platform || '?'} • Screen: ${f.screen ? 'OK' : 'Off'} • ` +
           `Gamepad: ${f.gamepad ? 'OK' : 'Off'} • Clipboard: ${f.clipboard ? 'OK' : 'Off'}`;
+        document.getElementById('gpWarn').classList.toggle('show', !f.gamepad);
         if (d.authenticated) {
           authenticated = true;
           hidePin();
@@ -812,6 +832,10 @@
       document.getElementById('gyroRangeVal').innerText = e.target.value + '°';
     });
 
+    let airWatchdog = null;
+    let gyroWatchdog = null;
+    let lastSensorTs = 0;
+
     function togAir() {
       if (!airOn) {
         reqOri(() => {
@@ -824,16 +848,29 @@
           document.getElementById('atog').innerText = '⏹ Stop Air Mouse';
           document.getElementById('atog').classList.add('dng');
           document.getElementById('atog').classList.remove('acc');
+          document.getElementById('airWarn').classList.remove('show');
+          document.getElementById('airSensorInfo').innerText = 'Sensor: waiting for motion data...';
+          const startedAt = Date.now();
+          if (airWatchdog) clearTimeout(airWatchdog);
+          airWatchdog = setTimeout(() => {
+            if (airOn && lastSensorTs < startedAt) {
+              document.getElementById('airWarn').classList.add('show');
+              document.getElementById('airSensorInfo').innerText = 'Sensor: no data (blocked or unavailable)';
+            }
+          }, 1500);
           syncOrientationListener();
         });
       } else {
         airOn = false;
         lastGamma = null;
         lastBeta = null;
+        if (airWatchdog) { clearTimeout(airWatchdog); airWatchdog = null; }
         document.getElementById('ar').innerText = 'Off';
         document.getElementById('atog').innerText = '🪄 Start Air Mouse';
         document.getElementById('atog').classList.remove('dng');
         document.getElementById('atog').classList.add('acc');
+        document.getElementById('airWarn').classList.remove('show');
+        document.getElementById('airSensorInfo').innerText = 'Sensor: idle';
         syncOrientationListener();
       }
     }
@@ -856,15 +893,28 @@
           document.getElementById('gtog').innerText = '⏹ Stop Tilt';
           document.getElementById('gtog').classList.add('dng');
           document.getElementById('gtog').classList.remove('acc');
+          document.getElementById('gyroWarn').classList.remove('show');
+          document.getElementById('gyroSensorInfo').innerText = 'Sensor: waiting for motion data...';
+          const startedAt = Date.now();
+          if (gyroWatchdog) clearTimeout(gyroWatchdog);
+          gyroWatchdog = setTimeout(() => {
+            if (gyroOn && lastSensorTs < startedAt) {
+              document.getElementById('gyroWarn').classList.add('show');
+              document.getElementById('gyroSensorInfo').innerText = 'Sensor: no data (blocked or unavailable)';
+            }
+          }, 1500);
           syncOrientationListener();
         });
       } else {
         gyroOn = false;
         smoothSteer = 0;
+        if (gyroWatchdog) { clearTimeout(gyroWatchdog); gyroWatchdog = null; }
         document.getElementById('gr').innerText = 'Off';
         document.getElementById('gtog').innerText = '🎡 Start Tilt';
         document.getElementById('gtog').classList.remove('dng');
         document.getElementById('gtog').classList.add('acc');
+        document.getElementById('gyroWarn').classList.remove('show');
+        document.getElementById('gyroSensorInfo').innerText = 'Sensor: idle';
         document.getElementById('steerThumb').style.left = 'calc(50% - 12px)';
         wsSend({ type: 'pad_steer', value: 0 });
         syncOrientationListener();
@@ -881,9 +931,13 @@
 
     function onOrientation(e) {
       if (e.gamma === null || e.beta === null) return;
+      lastSensorTs = Date.now();
       lastBetaRaw = e.beta;
 
       if (airOn && view === 'air') {
+        document.getElementById('airWarn').classList.remove('show');
+        document.getElementById('airSensorInfo').innerText =
+          `Sensor: β ${e.beta.toFixed(1)}° • γ ${e.gamma.toFixed(1)}°`;
         if (lastGamma !== null && lastBeta !== null) {
           const sens = parseFloat(document.getElementById('airSens').value || '14');
           const dGamma = wrapDelta(e.gamma, lastGamma, 90);
@@ -903,6 +957,9 @@
       }
 
       if (gyroOn && view === 'game') {
+        document.getElementById('gyroWarn').classList.remove('show');
+        document.getElementById('gyroSensorInfo').innerText =
+          `Sensor: β ${e.beta.toFixed(1)}° (zero ${gyroZero.toFixed(1)}°)`;
         const maxDeg = parseFloat(document.getElementById('gyroRange').value || '35');
         let rel = e.beta - gyroZero;
         if (Math.abs(rel) < 2) rel = 0; // deadzone
@@ -1127,7 +1184,7 @@
         const res = await apiFetch('/api/upload', { method: 'POST', body: fd });
         const d = await res.json();
         if (res.ok) {
-          us.innerText = d.message;
+          us.innerText = d.path ? `${d.message}\nSaved to: ${d.path}` : d.message;
           setStatus(d.message);
           fi.value = '';
         } else {
@@ -1137,6 +1194,17 @@
       } catch (e) {
         us.innerText = 'Upload error';
       }
+    }
+
+    async function openUploads() {
+      try {
+        const res = await apiFetch('/api/open_uploads', { method: 'POST' });
+        const d = await res.json();
+        setStatus(d.message || 'Opened folder', !res.ok);
+        if (d.path) {
+          document.getElementById('uploadStatus').innerText = `Folder: ${d.path}`;
+        }
+      } catch (e) {}
     }
 
     // Wake Lock

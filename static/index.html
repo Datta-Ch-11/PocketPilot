@@ -1,0 +1,1188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="theme-color" content="#121212">
+  <title>PocketPilot</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    :root {
+      --bg: #121212;
+      --card: #181818;
+      --surface: #252525;
+      --border: #333;
+      --text: #fff;
+      --muted: #9e9e9e;
+      --accent: #1DB954;
+      --accent-dark: #169c46;
+      --danger: #ff6b6b;
+      --danger-bg: #3a1d1d;
+    }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      margin: 0;
+      padding: 12px 12px 28px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .wrap { width: 100%; max-width: 440px; }
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    h2 { margin: 0; color: var(--accent); font-size: 19px; letter-spacing: -0.3px; }
+    .nav { display: flex; gap: 5px; }
+    .nav button {
+      padding: 6px 9px;
+      font-size: 12px;
+      border-radius: 9px;
+      background: var(--surface);
+      color: var(--text);
+    }
+    .nav button.active { background: var(--accent); color: #000; }
+    #status {
+      background: #1d1d1d;
+      color: var(--accent);
+      padding: 6px 10px;
+      border-radius: 16px;
+      font-size: 12px;
+      text-align: center;
+      border: 1px solid #2a2a2a;
+      min-height: 28px;
+    }
+    #status.err { color: var(--danger); border-color: #4d2828; }
+    .stats {
+      display: flex;
+      justify-content: space-around;
+      background: var(--card);
+      border-radius: 12px;
+      padding: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      border: 1px solid #242424;
+    }
+    .stats b { color: var(--text); }
+    .card {
+      background: var(--card);
+      border-radius: 14px;
+      padding: 12px;
+      border: 1px solid #242424;
+    }
+    .title {
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 8px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .panel {
+      display: none;
+      width: 100%;
+      max-width: 440px;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .panel.active { display: flex; }
+    .g2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+    .g3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .g4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    button {
+      background: var(--surface);
+      color: var(--text);
+      border: none;
+      border-radius: 10px;
+      padding: 10px 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    button:active, button.pressed { background: var(--accent); color: #000; }
+    .acc { background: var(--accent); color: #000; }
+    .acc:active { background: var(--accent-dark); }
+    .voice { background: #0984E3; width: 100%; padding: 12px; }
+    .voice.on { background: #D63031; color: #fff; }
+    .dng { background: var(--danger-bg); color: var(--danger); }
+    .dng:active { background: #d63031; color: #fff; }
+    .mini { padding: 5px 8px; font-size: 11px; border-radius: 8px; }
+    .row { display: flex; gap: 6px; align-items: center; }
+    .mb6 { margin-bottom: 6px; }
+    .mb8 { margin-bottom: 8px; }
+    input[type="text"], input[type="password"], input[type="file"], select, textarea {
+      flex: 1;
+      background: var(--surface);
+      border: 1px solid #3a3a3a;
+      border-radius: 10px;
+      padding: 9px;
+      color: var(--text);
+      font-size: 13px;
+      width: 100%;
+    }
+    textarea { min-height: 70px; resize: vertical; font-family: inherit; }
+    input[type="range"] { flex: 1; accent-color: var(--accent); }
+    label.toggle {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    #sbox {
+      display: none;
+      width: 100%;
+      border-radius: 10px;
+      overflow: hidden;
+      margin-bottom: 8px;
+      border: 1px solid var(--border);
+      background: #000;
+    }
+    #sfeed { width: 100%; display: block; touch-action: manipulation; }
+    #pad {
+      width: 100%;
+      height: 170px;
+      background: #202020;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      touch-action: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      color: #6f6f6f;
+      font-size: 12px;
+      margin-bottom: 8px;
+      padding: 8px;
+      user-select: none;
+    }
+    .gp-btn { touch-action: none; padding: 14px 6px; }
+    .ba { background: #2ECC71; color: #000; }
+    .bb { background: #E74C3C; color: #fff; }
+    .bx { background: #3498DB; color: #fff; }
+    .by { background: #F1C40F; color: #000; }
+    .steer-bar {
+      position: relative;
+      height: 12px;
+      background: #2a2a2a;
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 8px;
+    }
+    .steer-thumb {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 24px;
+      background: var(--accent);
+      border-radius: 8px;
+      left: calc(50% - 12px);
+      transition: left 0.04s linear;
+    }
+    .overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 10, 10, 0.96);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 100;
+    }
+    .overlay.show { display: flex; }
+    .modal {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      width: 100%;
+      max-width: 340px;
+      text-align: center;
+    }
+    .modal h3 { margin: 0 0 8px; color: var(--accent); font-size: 17px; }
+    .modal p { margin: 0 0 14px; font-size: 13px; color: var(--muted); }
+    .pin-err { color: var(--danger); font-size: 12px; min-height: 18px; margin-top: 8px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .hint { color: #777; font-size: 11px; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <!-- Header -->
+  <div class="wrap top">
+    <h2>PocketPilot</h2>
+    <div class="nav">
+      <button id="nav-std" class="active" onclick="sw('std')">Main</button>
+      <button id="nav-air" onclick="sw('air')">🪄 Air</button>
+      <button id="nav-game" onclick="sw('game')">🎮 Game</button>
+      <button id="nav-tools" onclick="sw('tools')">🧰</button>
+    </div>
+  </div>
+
+  <div id="status" class="wrap">Connecting...</div>
+  <div class="wrap stats">
+    <span>🔋 <b id="sb">--</b></span>
+    <span>⚡ CPU <b id="sc">--%</b></span>
+    <span>🧠 RAM <b id="sr">--%</b></span>
+  </div>
+
+  <!-- Standard View -->
+  <div id="stdView" class="panel active">
+    <div class="card">
+      <div class="title"><span>VOICE MACRO</span></div>
+      <button class="voice" id="vbtn" onclick="voice()">🎙️ Tap to Speak Command</button>
+    </div>
+
+    <div class="card">
+      <div class="title">
+        <span>SCREEN &amp; TOUCHPAD</span>
+        <div class="row" style="gap:4px">
+          <button class="mini" onclick="saveShot()">📸</button>
+          <button class="mini acc" id="sbtn" onclick="togScr()">👁️ Live Screen</button>
+        </div>
+      </div>
+      <div class="row mb8">
+        <select id="msel" onchange="onMonitorChange()"></select>
+        <select id="qsel" style="max-width:110px" onchange="onQualityChange()">
+          <option value="low">Low</option>
+          <option value="med" selected>Med</option>
+          <option value="high">High</option>
+        </select>
+      </div>
+      <div id="sbox"><img id="sfeed" alt="Live PC screen" onclick="tapScr(event)"></div>
+      <div id="pad">1-finger move • tap click<br>2-finger scroll • 2-finger tap right-click</div>
+      <div class="g3 mb8">
+        <button onclick="ms('left_click')">Left</button>
+        <button onclick="ms('double_click')">Double</button>
+        <button onclick="ms('right_click')">Right</button>
+      </div>
+      <div class="row">
+        <span class="muted">Sens</span>
+        <input id="padSens" type="range" min="0.8" max="4.0" step="0.2" value="1.8">
+        <label class="toggle"><input type="checkbox" id="natScroll"> Natural</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="title">
+        <span>WINDOWS</span>
+        <button class="mini" onclick="getWin()">🔄 Refresh</button>
+      </div>
+      <div class="row">
+        <select id="wsel"></select>
+        <button class="acc" onclick="focWin()">Focus</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="title">MEDIA, VOLUME &amp; BRIGHTNESS</div>
+      <div class="g3 mb6">
+        <button onclick="cmd('prev')">⏮</button>
+        <button class="acc" onclick="cmd('playpause')">⏯</button>
+        <button onclick="cmd('next')">⏭</button>
+      </div>
+      <div class="g3 mb8">
+        <button onclick="cmd('voldown')">🔉 -</button>
+        <button onclick="cmd('mute')">🔇</button>
+        <button onclick="cmd('volup')">🔊 +</button>
+      </div>
+      <div class="row mb6">
+        <span class="muted">🔆</span>
+        <input id="bslider" type="range" min="0" max="100" value="70" onchange="setBright(this.value)">
+        <span id="bval" class="muted" style="min-width:34px;text-align:right">--%</span>
+      </div>
+      <div class="g3">
+        <button onclick="cmd('brightdown')">🔅 -15</button>
+        <button onclick="cmd('brightup')">🔆 +15</button>
+        <button onclick="cmd('minimize')">🗕 Desk</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="title">
+        <span>TYPE &amp; KEYBOARD</span>
+        <label class="toggle"><input type="checkbox" id="sendEnter" checked> ↵ Enter</label>
+      </div>
+      <div class="row mb8">
+        <input type="text" id="tin" placeholder="Type text (Unicode supported)..." onkeydown="if(event.key==='Enter')txt()">
+        <button class="acc" onclick="txt()">Send</button>
+      </div>
+      <div class="g4 mb6">
+        <button class="mini" onclick="pressKey('esc')">Esc</button>
+        <button class="mini" onclick="pressKey('tab')">Tab</button>
+        <button class="mini" onclick="pressKey('backspace')">⌫</button>
+        <button class="mini" onclick="pressKey('enter')">↵</button>
+      </div>
+      <div class="g4 mb6">
+        <button class="mini" onclick="pressKey('left')">←</button>
+        <button class="mini" onclick="pressKey('up')">↑</button>
+        <button class="mini" onclick="pressKey('down')">↓</button>
+        <button class="mini" onclick="pressKey('right')">→</button>
+      </div>
+      <div class="g3">
+        <button class="mini" onclick="shortcut('copy')">Copy</button>
+        <button class="mini" onclick="shortcut('paste')">Paste</button>
+        <button class="mini" onclick="shortcut('undo')">Undo</button>
+        <button class="mini" onclick="shortcut('alt_tab')">Alt+Tab</button>
+        <button class="mini" onclick="shortcut('close_tab')">Close Tab</button>
+        <button class="mini" onclick="shortcut('task_mgr')">Task Mgr</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="title">POWER</div>
+      <div class="g2 mb6">
+        <button onclick="confirmAction('Lock PC?','This locks your workstation immediately.', () => cmd('lock'))">🔒 Lock</button>
+        <button onclick="confirmAction('Sleep PC?','This puts your PC to sleep.', () => cmd('sleep'))">🌙 Sleep</button>
+      </div>
+      <div class="g3">
+        <button class="dng" onclick="confirmAction('Shutdown in 15m?','Your PC will turn off in 15 minutes.', () => scheduleShutdown(15))">⏱ Off 15m</button>
+        <button class="dng" onclick="confirmAction('Shutdown in 60m?','Your PC will turn off in 1 hour.', () => scheduleShutdown(60))">⏱ Off 1h</button>
+        <button onclick="cmd('cancel_shutdown')">✖ Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Air Mouse View -->
+  <div id="airView" class="panel">
+    <div class="card">
+      <div class="title"><span>AIR MOUSE</span><span id="ar">Off</span></div>
+      <div class="g2 mb8">
+        <button class="acc" id="atog" onclick="togAir()">🪄 Start Air Mouse</button>
+        <button onclick="recenterAir()">🎯 Recenter</button>
+      </div>
+      <div class="row mb8">
+        <span class="muted">Sens</span>
+        <input id="airSens" type="range" min="4" max="32" step="1" value="14">
+        <span id="airSensVal" class="muted" style="min-width:26px">14</span>
+      </div>
+      <div class="g2">
+        <button style="padding:22px" onclick="ms('left_click')">Left Click</button>
+        <button style="padding:22px" onclick="ms('right_click')">Right Click</button>
+      </div>
+      <div class="hint">Tip: On mobile browsers, gyroscope requires HTTPS or Chrome's insecure-origins flag.</div>
+    </div>
+    <div class="card">
+      <div class="title">PRESENTATION SLIDES</div>
+      <div class="g2">
+        <button onclick="cmd('prev_slide')">⬅️ Prev</button>
+        <button class="acc" onclick="cmd('next_slide')">➡️ Next</button>
+        <button onclick="cmd('start_ppt')">▶️ Start (F5)</button>
+        <button class="dng" onclick="cmd('esc_key')">✖ Exit (Esc)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Gamepad View -->
+  <div id="gameView" class="panel">
+    <div class="card">
+      <div class="title"><span>GYRO STEER</span><span id="gr">Off</span></div>
+      <div class="steer-bar"><div id="steerThumb" class="steer-thumb"></div></div>
+      <div class="g2 mb8">
+        <button class="acc" id="gtog" onclick="togGyro()">🎡 Start Tilt</button>
+        <button onclick="calibrateGyro()">⚖️ Zero Center</button>
+      </div>
+      <div class="row mb8">
+        <span class="muted">Max°</span>
+        <input id="gyroRange" type="range" min="15" max="60" step="5" value="35">
+        <span id="gyroRangeVal" class="muted" style="min-width:30px">35°</span>
+      </div>
+      <div class="g2 mb6">
+        <button class="gp-btn" data-gp="LB">LB</button>
+        <button class="gp-btn" data-gp="RB">RB</button>
+      </div>
+      <div class="g2">
+        <button class="gp-btn" data-gp="LT" style="background:#C0392B;padding:18px">🛑 BRAKE</button>
+        <button class="gp-btn" data-gp="RT" style="background:#27AE60;padding:18px">⚡ GAS</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="title">GAMEPAD</div>
+      <div class="g3 mb8">
+        <div></div><button class="gp-btn" data-gp="DPAD_UP">▲</button><div></div>
+        <button class="gp-btn" data-gp="DPAD_LEFT">◀</button>
+        <div class="g2" style="gap:4px">
+          <button class="gp-btn mini" data-gp="BACK">BK</button>
+          <button class="gp-btn mini" data-gp="START">ST</button>
+        </div>
+        <button class="gp-btn" data-gp="DPAD_RIGHT">▶</button>
+        <div></div><button class="gp-btn" data-gp="DPAD_DOWN">▼</button><div></div>
+      </div>
+      <div class="g3">
+        <div></div><button class="gp-btn by" data-gp="Y">Y</button><div></div>
+        <button class="gp-btn bx" data-gp="X">X</button>
+        <div></div>
+        <button class="gp-btn bb" data-gp="B">B</button>
+        <div></div><button class="gp-btn ba" data-gp="A">A</button><div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tools View -->
+  <div id="toolsView" class="panel">
+    <div class="card">
+      <div class="title">CLIPBOARD SYNC</div>
+      <textarea id="clipBox" placeholder="Paste text here to send to PC, or fetch PC clipboard..."></textarea>
+      <div class="g2" style="margin-top:8px">
+        <button class="acc" onclick="pushClip()">📤 Send to PC</button>
+        <button onclick="pullClip()">📥 Get from PC</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="title">FILE DROPZONE (→ PC Downloads/PocketPilot)</div>
+      <div class="row mb8">
+        <input type="file" id="fileInput">
+      </div>
+      <button class="acc" style="width:100%" onclick="uploadFile()">⬆️ Upload to PC</button>
+      <div id="uploadStatus" class="hint">Max size: 50 MB</div>
+    </div>
+
+    <div class="card">
+      <div class="title">SESSION &amp; DISPLAY</div>
+      <div class="g2">
+        <button onclick="toggleWakeLock()" id="wakeBtn">☀️ Keep Awake: Off</button>
+        <button class="dng" onclick="logout()">🔒 Lock Session</button>
+      </div>
+      <div id="featInfo" class="hint" style="margin-top:8px"></div>
+    </div>
+  </div>
+
+  <!-- PIN Overlay -->
+  <div id="pinOverlay" class="overlay">
+    <div class="modal">
+      <h3>Unlock PocketPilot</h3>
+      <p>Enter the 6-digit PIN printed in your PC terminal, or scan the QR code to sign in automatically.</p>
+      <input type="password" id="pinInput" inputmode="numeric" placeholder="6-digit PIN" maxlength="16"
+             onkeydown="if(event.key==='Enter')submitPin()" style="text-align:center;font-size:18px;letter-spacing:4px">
+      <button class="acc" style="width:100%;margin-top:10px;padding:12px" onclick="submitPin()">Unlock</button>
+      <div id="pinErr" class="pin-err"></div>
+    </div>
+  </div>
+
+  <!-- Confirm Modal -->
+  <div id="confirmOverlay" class="overlay">
+    <div class="modal">
+      <h3 id="cfTitle">Confirm</h3>
+      <p id="cfBody"></p>
+      <div class="g2">
+        <button onclick="closeConfirm()">Cancel</button>
+        <button class="dng" id="cfYes">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const st = document.getElementById('status');
+    const pad = document.getElementById('pad');
+    let view = 'std';
+    let ws = null;
+    let wsReconnectTimer = null;
+    let authenticated = false;
+    let scrOn = false;
+    let statsTimer = null;
+    let wakeLock = null;
+
+    // Air Mouse & Gyro state
+    let airOn = false;
+    let gyroOn = false;
+    let oriBound = false;
+    let lastGamma = null;
+    let lastBeta = null;
+    let smoothDx = 0;
+    let smoothDy = 0;
+    let gyroZero = 0;
+    let lastBetaRaw = 0;
+    let smoothSteer = 0;
+
+    function vibe(ms = 12) {
+      if (navigator.vibrate) {
+        try { navigator.vibrate(ms); } catch (e) {}
+      }
+    }
+
+    function setStatus(msg, isErr = false) {
+      st.innerText = msg;
+      st.classList.toggle('err', !!isErr);
+    }
+
+    async function apiFetch(url, options = {}) {
+      const res = await fetch(url, { credentials: 'same-origin', ...options });
+      if (res.status === 401) {
+        showPin();
+        throw new Error('Authentication required');
+      }
+      return res;
+    }
+
+    function showPin(msg = '') {
+      authenticated = false;
+      document.getElementById('pinOverlay').classList.add('show');
+      document.getElementById('pinErr').innerText = msg;
+      stopScreen();
+      if (ws) {
+        try { ws.close(); } catch (e) {}
+      }
+      setStatus('Locked — enter PIN', true);
+    }
+
+    function hidePin() {
+      document.getElementById('pinOverlay').classList.remove('show');
+      document.getElementById('pinErr').innerText = '';
+    }
+
+    async function initAuth() {
+      try {
+        const res = await fetch('/api/auth/check', { credentials: 'same-origin' });
+        const d = await res.json();
+        const f = d.features || {};
+        document.getElementById('featInfo').innerText =
+          `Host: ${f.platform || '?'} • Screen: ${f.screen ? 'OK' : 'Off'} • ` +
+          `Gamepad: ${f.gamepad ? 'OK' : 'Off'} • Clipboard: ${f.clipboard ? 'OK' : 'Off'}`;
+        if (d.authenticated) {
+          authenticated = true;
+          hidePin();
+          startSession();
+        } else {
+          showPin();
+        }
+      } catch (e) {
+        setStatus('Server unreachable', true);
+        setTimeout(initAuth, 2000);
+      }
+    }
+
+    async function submitPin() {
+      const pin = document.getElementById('pinInput').value.trim();
+      if (!pin) return;
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ pin })
+        });
+        const d = await res.json();
+        if (res.ok && d.ok) {
+          document.getElementById('pinInput').value = '';
+          authenticated = true;
+          hidePin();
+          startSession();
+        } else {
+          document.getElementById('pinErr').innerText = d.message || 'Invalid PIN';
+        }
+      } catch (e) {
+        document.getElementById('pinErr').innerText = 'Connection error';
+      }
+    }
+
+    async function logout() {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      showPin();
+    }
+
+    function startSession() {
+      // Remove token query param from address bar after cookie is established
+      if (location.search.includes('token=')) {
+        history.replaceState({}, document.title, location.pathname);
+      }
+      conn();
+      loadMonitors();
+      getWin();
+      fetchStats();
+      if (statsTimer) clearInterval(statsTimer);
+      statsTimer = setInterval(() => { if (authenticated) fetchStats(); }, 3000);
+    }
+
+    function conn() {
+      if (!authenticated) return;
+      if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onopen = () => setStatus('Connected');
+      ws.onerror = () => setStatus('WebSocket error', true);
+      ws.onclose = (ev) => {
+        if (ev.code === 1008) {
+          showPin('Session expired');
+          return;
+        }
+        if (authenticated) {
+          setStatus('Reconnecting...', true);
+          wsReconnectTimer = setTimeout(conn, 1500);
+        }
+      };
+    }
+
+    function wsSend(payload) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+        return true;
+      }
+      return false;
+    }
+
+    function sw(t) {
+      view = t;
+      ['std', 'air', 'game', 'tools'].forEach(k => {
+        document.getElementById(k + 'View').classList.toggle('active', k === t);
+        document.getElementById('nav-' + k).classList.toggle('active', k === t);
+      });
+      // Stop MJPEG stream when leaving standard view to save CPU/Wi-Fi
+      if (t !== 'std' && scrOn) stopScreen();
+      // Reset steering when leaving gamepad
+      if (t !== 'game' && gyroOn) {
+        wsSend({ type: 'pad_steer', value: 0 });
+      }
+      // Reset air mouse baseline when switching views
+      if (t !== 'air') {
+        lastGamma = null;
+        lastBeta = null;
+      }
+    }
+
+    async function loadMonitors() {
+      try {
+        const d = await (await apiFetch('/api/monitors')).json();
+        const s = document.getElementById('msel');
+        s.innerHTML = '';
+        (d.monitors || []).forEach(m => {
+          const o = document.createElement('option');
+          o.value = m.id;
+          o.text = m.label;
+          s.appendChild(o);
+        });
+        if (!s.options.length) {
+          const o = document.createElement('option');
+          o.value = '1';
+          o.text = 'Display 1';
+          s.appendChild(o);
+        }
+      } catch (e) {}
+    }
+
+    function startScreen() {
+      scrOn = true;
+      const b = document.getElementById('sbox');
+      const i = document.getElementById('sfeed');
+      const btn = document.getElementById('sbtn');
+      const mon = document.getElementById('msel').value || 1;
+      const q = document.getElementById('qsel').value || 'med';
+      b.style.display = 'block';
+      i.src = `/video_feed?monitor=${encodeURIComponent(mon)}&quality=${encodeURIComponent(q)}&t=${Date.now()}`;
+      btn.innerText = '⏹ Stop Screen';
+      btn.classList.remove('acc');
+      btn.classList.add('dng');
+    }
+
+    function stopScreen() {
+      scrOn = false;
+      const b = document.getElementById('sbox');
+      const i = document.getElementById('sfeed');
+      const btn = document.getElementById('sbtn');
+      i.src = '';
+      b.style.display = 'none';
+      btn.innerText = '👁️ Live Screen';
+      btn.classList.remove('dng');
+      btn.classList.add('acc');
+    }
+
+    function togScr() {
+      if (scrOn) stopScreen();
+      else startScreen();
+    }
+
+    function onMonitorChange() { if (scrOn) startScreen(); }
+    function onQualityChange() { if (scrOn) startScreen(); }
+
+    function saveShot() {
+      const mon = document.getElementById('msel').value || 1;
+      window.open(`/api/screenshot?monitor=${encodeURIComponent(mon)}`, '_blank');
+      setStatus('Downloading screenshot...');
+    }
+
+    function tapScr(e) {
+      const r = e.target.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const mon = parseInt(document.getElementById('msel').value || '1', 10);
+      vibe(10);
+      wsSend({
+        type: 'tap_screen',
+        monitor: mon,
+        rx: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+        ry: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))
+      });
+    }
+
+    async function fetchStats() {
+      try {
+        const d = await (await apiFetch('/api/stats')).json();
+        document.getElementById('sb').innerText = d.battery;
+        document.getElementById('sc').innerText = d.cpu + '%';
+        document.getElementById('sr').innerText = d.ram + '%';
+        if (d.brightness !== null && d.brightness !== undefined) {
+          document.getElementById('bslider').value = d.brightness;
+          document.getElementById('bval').innerText = d.brightness + '%';
+        }
+      } catch (e) {}
+    }
+
+    async function setBright(val) {
+      document.getElementById('bval').innerText = val + '%';
+      try {
+        const res = await apiFetch('/api/brightness', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: parseInt(val, 10) })
+        });
+        setStatus((await res.json()).message);
+      } catch (e) {}
+    }
+
+    async function getWin() {
+      try {
+        const d = await (await apiFetch('/api/windows')).json();
+        const s = document.getElementById('wsel');
+        s.innerHTML = '';
+        (d.windows || []).forEach(w => {
+          const o = document.createElement('option');
+          o.value = w;
+          o.text = w.slice(0, 40);
+          s.appendChild(o);
+        });
+      } catch (e) {}
+    }
+
+    async function focWin() {
+      const w = document.getElementById('wsel').value;
+      if (!w) return;
+      try {
+        const res = await apiFetch('/api/focus_window', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: w })
+        });
+        setStatus((await res.json()).message);
+      } catch (e) {}
+    }
+
+    // Orientation sensor helpers (single listener, clean attach/detach)
+    function reqOri(cb) {
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        DeviceOrientationEvent.requestPermission()
+          .then(r => { if (r === 'granted') cb(); else setStatus('Motion permission denied', true); })
+          .catch(() => setStatus('Motion permission failed', true));
+      } else {
+        cb();
+      }
+    }
+
+    function syncOrientationListener() {
+      const need = airOn || gyroOn;
+      if (need && !oriBound) {
+        window.addEventListener('deviceorientation', onOrientation);
+        oriBound = true;
+      } else if (!need && oriBound) {
+        window.removeEventListener('deviceorientation', onOrientation);
+        oriBound = false;
+      }
+    }
+
+    function wrapDelta(curr, prev, maxRange = 180) {
+      let d = curr - prev;
+      if (d > maxRange) d -= maxRange * 2;
+      if (d < -maxRange) d += maxRange * 2;
+      return d;
+    }
+
+    document.getElementById('airSens').addEventListener('input', e => {
+      document.getElementById('airSensVal').innerText = e.target.value;
+    });
+    document.getElementById('gyroRange').addEventListener('input', e => {
+      document.getElementById('gyroRangeVal').innerText = e.target.value + '°';
+    });
+
+    function togAir() {
+      if (!airOn) {
+        reqOri(() => {
+          airOn = true;
+          lastGamma = null;
+          lastBeta = null;
+          smoothDx = 0;
+          smoothDy = 0;
+          document.getElementById('ar').innerText = 'On';
+          document.getElementById('atog').innerText = '⏹ Stop Air Mouse';
+          document.getElementById('atog').classList.add('dng');
+          document.getElementById('atog').classList.remove('acc');
+          syncOrientationListener();
+        });
+      } else {
+        airOn = false;
+        lastGamma = null;
+        lastBeta = null;
+        document.getElementById('ar').innerText = 'Off';
+        document.getElementById('atog').innerText = '🪄 Start Air Mouse';
+        document.getElementById('atog').classList.remove('dng');
+        document.getElementById('atog').classList.add('acc');
+        syncOrientationListener();
+      }
+    }
+
+    function recenterAir() {
+      lastGamma = null;
+      lastBeta = null;
+      smoothDx = 0;
+      smoothDy = 0;
+      setStatus('Air Mouse recentered');
+    }
+
+    function togGyro() {
+      if (!gyroOn) {
+        reqOri(() => {
+          gyroOn = true;
+          gyroZero = lastBetaRaw || 0;
+          smoothSteer = 0;
+          document.getElementById('gr').innerText = '0%';
+          document.getElementById('gtog').innerText = '⏹ Stop Tilt';
+          document.getElementById('gtog').classList.add('dng');
+          document.getElementById('gtog').classList.remove('acc');
+          syncOrientationListener();
+        });
+      } else {
+        gyroOn = false;
+        smoothSteer = 0;
+        document.getElementById('gr').innerText = 'Off';
+        document.getElementById('gtog').innerText = '🎡 Start Tilt';
+        document.getElementById('gtog').classList.remove('dng');
+        document.getElementById('gtog').classList.add('acc');
+        document.getElementById('steerThumb').style.left = 'calc(50% - 12px)';
+        wsSend({ type: 'pad_steer', value: 0 });
+        syncOrientationListener();
+      }
+    }
+
+    function calibrateGyro() {
+      gyroZero = lastBetaRaw || 0;
+      smoothSteer = 0;
+      document.getElementById('steerThumb').style.left = 'calc(50% - 12px)';
+      wsSend({ type: 'pad_steer', value: 0 });
+      setStatus('Steering center calibrated');
+    }
+
+    function onOrientation(e) {
+      if (e.gamma === null || e.beta === null) return;
+      lastBetaRaw = e.beta;
+
+      if (airOn && view === 'air') {
+        if (lastGamma !== null && lastBeta !== null) {
+          const sens = parseFloat(document.getElementById('airSens').value || '14');
+          const dGamma = wrapDelta(e.gamma, lastGamma, 90);
+          const dBeta = wrapDelta(lastBeta, e.beta, 180);
+          const deadzone = 0.15;
+          const rawDx = Math.abs(dGamma) > deadzone ? dGamma * sens : 0;
+          const rawDy = Math.abs(dBeta) > deadzone ? dBeta * sens : 0;
+          // Low-pass smoothing to cut jitter
+          smoothDx = smoothDx * 0.45 + rawDx * 0.55;
+          smoothDy = smoothDy * 0.45 + rawDy * 0.55;
+          const dx = Math.round(smoothDx);
+          const dy = Math.round(smoothDy);
+          if (dx !== 0 || dy !== 0) wsSend({ type: 'move', dx, dy });
+        }
+        lastGamma = e.gamma;
+        lastBeta = e.beta;
+      }
+
+      if (gyroOn && view === 'game') {
+        const maxDeg = parseFloat(document.getElementById('gyroRange').value || '35');
+        let rel = e.beta - gyroZero;
+        if (Math.abs(rel) < 2) rel = 0; // deadzone
+        const target = Math.max(-maxDeg, Math.min(maxDeg, rel)) / maxDeg;
+        smoothSteer = smoothSteer * 0.4 + target * 0.6;
+        const pct = Math.round(smoothSteer * 100);
+        document.getElementById('gr').innerText = pct + '%';
+        document.getElementById('steerThumb').style.left = `calc(${50 + smoothSteer * 45}% - 12px)`;
+        wsSend({ type: 'pad_steer', value: smoothSteer });
+      }
+    }
+
+    // Gamepad pointer bindings (handles touch, mouse, cancel, and leave cleanly)
+    document.querySelectorAll('[data-gp]').forEach(btn => {
+      const code = btn.getAttribute('data-gp');
+      const down = (ev) => {
+        ev.preventDefault();
+        if (btn.classList.contains('pressed')) return;
+        btn.classList.add('pressed');
+        vibe(14);
+        wsSend({ type: 'pad_btn', button: code, state: 1 });
+      };
+      const up = (ev) => {
+        ev.preventDefault();
+        if (!btn.classList.contains('pressed')) return;
+        btn.classList.remove('pressed');
+        wsSend({ type: 'pad_btn', button: code, state: 0 });
+      };
+      btn.addEventListener('pointerdown', down);
+      btn.addEventListener('pointerup', up);
+      btn.addEventListener('pointercancel', up);
+      btn.addEventListener('pointerleave', up);
+    });
+
+    // Touchpad (fixed 2-finger release jump + 2-finger tap right-click + natural scroll)
+    let lx = 0, ly = 0, moved = false, maxTouches = 0, activeTouches = 0;
+    pad.addEventListener('touchstart', e => {
+      e.preventDefault();
+      activeTouches = e.touches.length;
+      if (activeTouches > maxTouches) maxTouches = activeTouches;
+      if (activeTouches === 1) moved = false;
+      lx = e.touches[0].clientX;
+      ly = e.touches[0].clientY;
+    }, { passive: false });
+
+    pad.addEventListener('touchmove', e => {
+      e.preventDefault();
+      if (!e.touches.length) return;
+      const sens = parseFloat(document.getElementById('padSens').value || '1.8');
+      const curX = e.touches[0].clientX;
+      const curY = e.touches[0].clientY;
+      const dx = (curX - lx) * sens;
+      const dy = (curY - ly) * sens;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+        moved = true;
+        if (e.touches.length === 2) {
+          const dir = document.getElementById('natScroll').checked ? 1 : -1;
+          wsSend({ type: 'scroll', dy: Math.round(dy * 2.2 * dir) });
+        } else if (e.touches.length === 1 && activeTouches === 1) {
+          wsSend({ type: 'move', dx: Math.round(dx), dy: Math.round(dy) });
+        }
+        lx = curX;
+        ly = curY;
+      }
+    }, { passive: false });
+
+    pad.addEventListener('touchend', e => {
+      e.preventDefault();
+      if (e.touches.length === 0) {
+        if (!moved) {
+          if (maxTouches === 1) { vibe(8); wsSend({ type: 'left_click' }); }
+          else if (maxTouches === 2) { vibe(12); wsSend({ type: 'right_click' }); }
+        }
+        maxTouches = 0;
+        activeTouches = 0;
+      } else {
+        // Re-anchor remaining finger so lifting one doesn't cause a jump
+        activeTouches = e.touches.length;
+        lx = e.touches[0].clientX;
+        ly = e.touches[0].clientY;
+      }
+    }, { passive: false });
+
+    function ms(a) {
+      vibe(10);
+      wsSend({ type: a });
+    }
+
+    async function cmd(a) {
+      vibe(10);
+      try {
+        const res = await apiFetch('/api/' + a, { method: 'POST' });
+        const d = await res.json();
+        setStatus(d.message);
+        if (typeof d.value === 'number' && a.startsWith('bright')) {
+          document.getElementById('bslider').value = d.value;
+          document.getElementById('bval').innerText = d.value + '%';
+        }
+      } catch (e) {}
+    }
+
+    async function pressKey(key) {
+      vibe(8);
+      try {
+        const res = await apiFetch('/api/key', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key })
+        });
+        setStatus((await res.json()).message);
+      } catch (e) {}
+    }
+
+    async function shortcut(name) {
+      vibe(12);
+      try {
+        const res = await apiFetch('/api/shortcut', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name })
+        });
+        setStatus((await res.json()).message);
+      } catch (e) {}
+    }
+
+    async function scheduleShutdown(minutes) {
+      try {
+        const res = await apiFetch('/api/shutdown', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ minutes })
+        });
+        setStatus((await res.json()).message);
+      } catch (e) {}
+    }
+
+    async function txt() {
+      const i = document.getElementById('tin');
+      if (!i.value) return;
+      const press_enter = document.getElementById('sendEnter').checked;
+      try {
+        const res = await apiFetch('/api/type', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: i.value, press_enter })
+        });
+        setStatus((await res.json()).message);
+        i.value = '';
+      } catch (e) {}
+    }
+
+    function voice() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        setStatus('Voice not supported in this browser', true);
+        return;
+      }
+      const r = new SR();
+      const vb = document.getElementById('vbtn');
+      r.onstart = () => {
+        vb.classList.add('on');
+        vb.innerText = '🔴 Listening...';
+      };
+      r.onresult = async e => {
+        const t = e.results[0][0].transcript;
+        try {
+          const res = await apiFetch('/api/voice', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: t })
+          });
+          setStatus((await res.json()).message);
+        } catch (err) {}
+      };
+      r.onerror = e => setStatus('Voice error: ' + e.error, true);
+      r.onend = () => {
+        vb.classList.remove('on');
+        vb.innerText = '🎙️ Tap to Speak Command';
+      };
+      r.start();
+    }
+
+    // Clipboard Sync
+    async function pushClip() {
+      const text = document.getElementById('clipBox').value;
+      try {
+        const res = await apiFetch('/api/clipboard', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text })
+        });
+        const d = await res.json();
+        setStatus(d.message || d.detail || 'Done', !res.ok);
+      } catch (e) {}
+    }
+
+    async function pullClip() {
+      try {
+        const res = await apiFetch('/api/clipboard');
+        const d = await res.json();
+        if (!res.ok) {
+          setStatus(d.detail || 'Clipboard unavailable', true);
+          return;
+        }
+        document.getElementById('clipBox').value = d.text || '';
+        setStatus('Fetched PC clipboard');
+      } catch (e) {}
+    }
+
+    // File Upload Dropzone
+    async function uploadFile() {
+      const fi = document.getElementById('fileInput');
+      const us = document.getElementById('uploadStatus');
+      if (!fi.files || !fi.files.length) {
+        us.innerText = 'Choose a file first.';
+        return;
+      }
+      const fd = new FormData();
+      fd.append('file', fi.files[0]);
+      us.innerText = 'Uploading...';
+      try {
+        const res = await apiFetch('/api/upload', { method: 'POST', body: fd });
+        const d = await res.json();
+        if (res.ok) {
+          us.innerText = d.message;
+          setStatus(d.message);
+          fi.value = '';
+        } else {
+          us.innerText = d.detail || 'Upload failed';
+          setStatus(us.innerText, true);
+        }
+      } catch (e) {
+        us.innerText = 'Upload error';
+      }
+    }
+
+    // Wake Lock
+    async function toggleWakeLock() {
+      const btn = document.getElementById('wakeBtn');
+      if (!('wakeLock' in navigator)) {
+        setStatus('Wake Lock unsupported', true);
+        return;
+      }
+      try {
+        if (wakeLock) {
+          await wakeLock.release();
+          wakeLock = null;
+          btn.innerText = '☀️ Keep Awake: Off';
+        } else {
+          wakeLock = await navigator.wakeLock.request('screen');
+          wakeLock.addEventListener('release', () => {
+            wakeLock = null;
+            btn.innerText = '☀️ Keep Awake: Off';
+          });
+          btn.innerText = '☀️ Keep Awake: On';
+        }
+      } catch (e) {
+        setStatus('Could not acquire Wake Lock', true);
+      }
+    }
+
+    // Confirmation modal
+    let pendingConfirm = null;
+    function confirmAction(title, body, fn) {
+      pendingConfirm = fn;
+      document.getElementById('cfTitle').innerText = title;
+      document.getElementById('cfBody').innerText = body;
+      document.getElementById('confirmOverlay').classList.add('show');
+    }
+    function closeConfirm() {
+      pendingConfirm = null;
+      document.getElementById('confirmOverlay').classList.remove('show');
+    }
+    document.getElementById('cfYes').onclick = () => {
+      const fn = pendingConfirm;
+      closeConfirm();
+      if (fn) fn();
+    };
+
+    initAuth();
+  </script>
+</body>
+</html>

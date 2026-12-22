@@ -1,23 +1,69 @@
+import hmac
 import io
 import os
+import platform
+import re
+import secrets
 import socket
 import subprocess
 import time
-import webbrowser
+from pathlib import Path
+from typing import Optional
+
+from fastapi import (
+    Cookie,
+    Depends,
+    FastAPI,
+    File,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageDraw
+from pydantic import BaseModel, Field
 
+try:
+    import mss
+except Exception:
+    mss = None
 
-import mss
-import psutil
-import pyautogui
-import pygetwindow as gw
-import qrcode
-import screen_brightness_control as sbc
-import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, StreamingResponse
-from PIL import Image
-from pydantic import BaseModel
+try:
+    import psutil
+except Exception:
+    psutil = None
+
+try:
+    import pyautogui
+
+    pyautogui.PAUSE = 0
+    pyautogui.FAILSAFE = False
+except Exception:
+    pyautogui = None
+
+try:
+    import pygetwindow as gw
+except Exception:
+    gw = None
+
+try:
+    import pyperclip
+except Exception:
+    pyperclip = None
+
+try:
+    import qrcode
+except Exception:
+    qrcode = None
+
+try:
+    import screen_brightness_control as sbc
+except Exception:
+    sbc = None
 
 try:
     import vgamepad as vg
@@ -25,514 +71,508 @@ try:
     gamepad = vg.VX360Gamepad()
     GAMEPAD_OK = True
 except Exception:
+    vg = None
     gamepad = None
     GAMEPAD_OK = False
 
-pyautogui.PAUSE = 0
-pyautogui.FAILSAFE = False
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_INDEX = BASE_DIR / "static" / "index.html"
+UPLOAD_DIR = Path.home() / "Downloads" / "PocketPilot"
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
+COOKIE_NAME = "pp_token"
+IS_WINDOWS = platform.system() == "Windows"
+IS_MAC = platform.system() == "Darwin"
 
-app = FastAPI()
+AUTH_REQUIRED = os.environ.get("POCKETPILOT_NO_AUTH", "0") != "1"
+AUTH_TOKEN = os.environ.get("POCKETPILOT_PIN", "").strip() or f"{secrets.randbelow(900000) + 100000}"
+
+QUALITY_PRESETS = {
+    "low": {"width": 480, "height": 270, "quality": 35, "delay": 0.25},
+    "med": {"width": 640, "height": 360, "quality": 50, "delay": 0.15},
+    "high": {"width": 960, "height": 540, "quality": 70, "delay": 0.10},
+}
+
+app = FastAPI(title="PocketPilot")
 
 
+# ---------------------------------------------------------------------------
+# Pydantic Models
+# ---------------------------------------------------------------------------
 class TextPayload(BaseModel):
     text: str
 
 
-HTML_PAGE = """<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-  <title>PC Remote</title>
-  <style>
-    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-    body {
-      background: #121212; color: #fff; font-family: sans-serif;
-      margin: 0; padding: 12px; display: flex; flex-direction: column;
-      align-items: center; gap: 10px;
-    }
-    .top {
-      display: flex; justify-content: space-between; align-items: center;
-      width: 100%; max-width: 420px;
-    }
-    h2 { margin: 0; color: #1DB954; font-size: 18px; }
-    #status {
-      background: #1e1e1e; color: #1DB954; padding: 6px; border-radius: 16px;
-      font-size: 12px; text-align: center; width: 100%; max-width: 420px;
-    }
-    .stats {
-      display: flex; justify-content: space-around; background: #181818;
-      border-radius: 10px; padding: 7px; width: 100%; max-width: 420px;
-      font-size: 12px; color: #aaa;
-    }
-    .stats b { color: #fff; }
-    .card {
-      background: #181818; border-radius: 14px; padding: 12px;
-      width: 100%; max-width: 420px;
-    }
-    .title {
-      font-size: 11px; color: #aaa; margin-bottom: 8px; font-weight: bold;
-      display: flex; justify-content: space-between; align-items: center;
-    }
-    #sbox {
-      display: none; width: 100%; border-radius: 10px; overflow: hidden;
-      margin-bottom: 8px; border: 1px solid #333;
-    }
-    #sfeed { width: 100%; display: block; }
-    #pad {
-      width: 100%; height: 160px; background: #222; border: 1px solid #333;
-      border-radius: 12px; touch-action: none; display: flex;
-      align-items: center; justify-content: center; color: #666;
-      font-size: 13px; margin-bottom: 8px;
-    }
-    .g3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-    .g2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
-    button {
-      background: #282828; color: #fff; border: none; border-radius: 10px;
-      padding: 11px 6px; font-size: 13px; font-weight: 600; cursor: pointer;
-    }
-    button:active { background: #1DB954; color: #000; }
-    .acc { background: #1DB954; color: #000; }
-    .game { background: #6C5CE7; padding: 7px 10px; font-size: 12px; }
-    .air { background: #E17055; padding: 7px 10px; font-size: 12px; }
-    .voice { background: #0984E3; width: 100%; }
-    .voice.on { background: #D63031; }
-    .dng { background: #3A1D1D; color: #FF6B6B; }
-    .mini { padding: 4px 8px; font-size: 11px; }
-    .row { display: flex; gap: 6px; }
-    input, select {
-      flex: 1; background: #282828; border: 1px solid #444;
-      border-radius: 10px; padding: 9px; color: #fff; font-size: 13px;
-    }
-    .panel {
-      display: none; width: 100%; max-width: 420px;
-      flex-direction: column; gap: 10px;
-    }
-    .ba { background: #2ECC71; color: #000; }
-    .bb { background: #E74C3C; }
-    .bx { background: #3498DB; }
-    .by { background: #F1C40F; color: #000; }
-  </style>
-</head>
-<body>
-  <div class="top">
-    <h2>PC Remote</h2>
-    <div>
-      <button class="air" id="abtn" onclick="sw('air')">🪄 Air</button>
-      <button class="game" id="gbtn" onclick="sw('game')">🎮 Game</button>
-    </div>
-  </div>
-
-  <div id="status">Connecting...</div>
-  <div class="stats">
-    <span>🔋 <b id="sb">--%</b></span>
-    <span>⚡ CPU <b id="sc">--%</b></span>
-    <span>🧠 RAM <b id="sr">--%</b></span>
-  </div>
-
-  <!-- Standard View -->
-  <div id="stdView" class="panel" style="display:flex">
-    <div class="card">
-      <div class="title"><span>VOICE MACRO</span></div>
-      <button class="voice" id="vbtn" onclick="voice()">🎙️ Tap to Speak Command</button>
-    </div>
-
-    <div class="card">
-      <div class="title">
-        <span>SCREEN &amp; TOUCHPAD</span>
-        <button class="mini acc" id="sbtn" onclick="togScr()">👁️ Live Screen</button>
-      </div>
-      <div id="sbox"><img id="sfeed" onclick="tapScr(event)"></div>
-      <div id="pad">1 Finger: Move • 2 Fingers: Scroll</div>
-      <div class="g2">
-        <button onclick="ms('left_click')">Left Click</button>
-        <button onclick="ms('right_click')">Right Click</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="title">
-        <span>WINDOWS</span>
-        <button class="mini" onclick="getWin()">🔄 Refresh</button>
-      </div>
-      <div class="row">
-        <select id="wsel"></select>
-        <button class="acc" onclick="focWin()">Focus</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="title">MEDIA &amp; SCREEN</div>
-      <div class="g3" style="margin-bottom:6px">
-        <button onclick="cmd('prev')">⏮</button>
-        <button class="acc" onclick="cmd('playpause')">⏯</button>
-        <button onclick="cmd('next')">⏭</button>
-      </div>
-      <div class="g3" style="margin-bottom:6px">
-        <button onclick="cmd('voldown')">🔉 -</button>
-        <button onclick="cmd('mute')">🔇</button>
-        <button onclick="cmd('volup')">🔊 +</button>
-      </div>
-      <div class="g3">
-        <button onclick="cmd('brightdown')">🔅 Dim</button>
-        <button onclick="cmd('brightup')">🔆 Bright</button>
-        <button onclick="cmd('minimize')">🗕 Desk</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="title">TYPE &amp; POWER</div>
-      <div class="row" style="margin-bottom:8px">
-        <input id="tin" placeholder="Type text...">
-        <button class="acc" onclick="txt()">Send</button>
-      </div>
-      <div class="g3">
-        <button onclick="cmd('lock')">🔒 Lock</button>
-        <button class="dng" onclick="cmd('shutdown_15')">⏱ Off 15m</button>
-        <button onclick="cmd('cancel_shutdown')">✖ Cancel</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Air Mouse View -->
-  <div id="airView" class="panel">
-    <div class="card">
-      <div class="title"><span>AIR MOUSE</span><span id="ar">Off</span></div>
-      <button class="acc" style="width:100%;margin-bottom:8px" id="atog" onclick="togAir()">🪄 Start Air Mouse</button>
-      <div class="g2">
-        <button style="padding:20px" onclick="ms('left_click')">Left Click</button>
-        <button style="padding:20px" onclick="ms('right_click')">Right Click</button>
-      </div>
-    </div>
-    <div class="card">
-      <div class="title">SLIDES</div>
-      <div class="g2">
-        <button onclick="cmd('prev_slide')">⬅️ Prev</button>
-        <button class="acc" onclick="cmd('next_slide')">➡️ Next</button>
-        <button onclick="cmd('start_ppt')">▶️ Start (F5)</button>
-        <button onclick="cmd('esc_key')">✖ Exit (Esc)</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Gamepad View -->
-  <div id="gameView" class="panel">
-    <div class="card">
-      <div class="title"><span>GYRO STEER</span><span id="gr">Off</span></div>
-      <button class="acc" style="width:100%;margin-bottom:8px" id="gtog" onclick="togGyro()">🎡 Enable Tilt Steer</button>
-      <div class="g2">
-        <button style="background:#C0392B;padding:18px" ontouchstart="gp('LT',1)" ontouchend="gp('LT',0)">🛑 BRAKE</button>
-        <button style="background:#27AE60;padding:18px" ontouchstart="gp('RT',1)" ontouchend="gp('RT',0)">⚡ GAS</button>
-      </div>
-    </div>
-    <div class="card">
-      <div class="title">GAMEPAD</div>
-      <div class="g3" style="margin-bottom:8px">
-        <div></div><button ontouchstart="gp('DPAD_UP',1)" ontouchend="gp('DPAD_UP',0)">▲</button><div></div>
-        <button ontouchstart="gp('DPAD_LEFT',1)" ontouchend="gp('DPAD_LEFT',0)">◀</button>
-        <button ontouchstart="gp('START',1)" ontouchend="gp('START',0)">START</button>
-        <button ontouchstart="gp('DPAD_RIGHT',1)" ontouchend="gp('DPAD_RIGHT',0)">▶</button>
-        <div></div><button ontouchstart="gp('DPAD_DOWN',1)" ontouchend="gp('DPAD_DOWN',0)">▼</button><div></div>
-      </div>
-      <div class="g3">
-        <div></div><button class="by" ontouchstart="gp('Y',1)" ontouchend="gp('Y',0)">Y</button><div></div>
-        <button class="bx" ontouchstart="gp('X',1)" ontouchend="gp('X',0)">X</button>
-        <div></div>
-        <button class="bb" ontouchstart="gp('B',1)" ontouchend="gp('B',0)">B</button>
-        <div></div><button class="ba" ontouchstart="gp('A',1)" ontouchend="gp('A',0)">A</button><div></div>
-      </div>
-    </div>
-  </div>
-
-  <script>
-    const st = document.getElementById('status');
-    const pad = document.getElementById('pad');
-    let view = 'std', airOn = false, gyroOn = false, scrOn = false, ws;
-
-    function conn() {
-      ws = new WebSocket((location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + '/ws');
-      ws.onopen = () => st.innerText = 'Connected';
-      ws.onclose = () => setTimeout(conn, 1500);
-    }
-    conn();
-
-    function sw(t) {
-      view = (view === t) ? 'std' : t;
-      ['stdView', 'airView', 'gameView'].forEach(v => document.getElementById(v).style.display = 'none');
-      document.getElementById(view + 'View').style.display = 'flex';
-    }
-
-    function togScr() {
-      scrOn = !scrOn;
-      const b = document.getElementById('sbox');
-      const i = document.getElementById('sfeed');
-      if (scrOn) {
-        b.style.display = 'block';
-        i.src = '/video_feed?' + Date.now();
-      } else {
-        i.src = '';
-        b.style.display = 'none';
-      }
-    }
-
-    function tapScr(e) {
-      const r = e.target.getBoundingClientRect();
-      ws.send(JSON.stringify({
-        type: 'tap_screen',
-        rx: (e.clientX - r.left) / r.width,
-        ry: (e.clientY - r.top) / r.height
-      }));
-    }
-
-    setInterval(async () => {
-      try {
-        const d = await (await fetch('/api/stats')).json();
-        document.getElementById('sb').innerText = d.battery;
-        document.getElementById('sc').innerText = d.cpu + '%';
-        document.getElementById('sr').innerText = d.ram + '%';
-      } catch (e) {}
-    }, 3000);
-
-    async function getWin() {
-      const d = await (await fetch('/api/windows')).json();
-      const s = document.getElementById('wsel');
-      s.innerHTML = '';
-      d.windows.forEach(w => {
-        const o = document.createElement('option');
-        o.value = w;
-        o.text = w.slice(0, 35);
-        s.appendChild(o);
-      });
-    }
-    getWin();
-
-    async function focWin() {
-      const w = document.getElementById('wsel').value;
-      if (w) {
-        const res = await fetch('/api/focus_window', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: w })
-        });
-        st.innerText = (await res.json()).message;
-      }
-    }
-
-    function reqOri(cb) {
-      if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
-        DeviceOrientationEvent.requestPermission().then(r => { if (r === 'granted') cb(); });
-      } else {
-        cb();
-      }
-    }
-
-    function togAir() {
-      if (!airOn) {
-        reqOri(() => {
-          airOn = true;
-          window.addEventListener('deviceorientation', ori);
-          document.getElementById('ar').innerText = 'On';
-        });
-      } else {
-        airOn = false;
-        document.getElementById('ar').innerText = 'Off';
-      }
-    }
-
-    function togGyro() {
-      if (!gyroOn) {
-        reqOri(() => {
-          gyroOn = true;
-          window.addEventListener('deviceorientation', ori);
-          document.getElementById('gr').innerText = 'On';
-        });
-      } else {
-        gyroOn = false;
-        document.getElementById('gr').innerText = 'Off';
-        ws.send(JSON.stringify({ type: 'pad_steer', value: 0 }));
-      }
-    }
-
-    let lg = null, lb = null; 
-    function ori(e) {
-      if (airOn && view === 'air') {
-        if (lg !== null) {
-          ws.send(JSON.stringify({
-            type: 'move',
-            dx: Math.round((e.gamma - lg) * 18),
-            dy: Math.round((lb - e.beta) * 18)
-          }));
-        }
-        lg = e.gamma;
-        lb = e.beta;
-      }
-      if (gyroOn && view === 'game') {
-        const n = Math.max(-35, Math.min(35, e.beta || 0)) / 35;
-        document.getElementById('gr').innerText = Math.round(n * 100) + '%';
-        ws.send(JSON.stringify({ type: 'pad_steer', value: n }));
-      }
-    }
-
-    function gp(b, s) {
-      ws.send(JSON.stringify({ type: 'pad_btn', button: b, state: s }));
-    }
-
-    function voice() {
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) {
-        st.innerText = 'No voice support';
-        return;
-      }
-      const r = new SR();
-      const vb = document.getElementById('vbtn');
-      r.onstart = () => {
-        vb.classList.add('on');
-        vb.innerText = '🔴 Listening...';
-      };
-      r.onresult = async e => {
-        const t = e.results[0][0].transcript;
-        const res = await fetch('/api/voice', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: t })
-        });
-        st.innerText = (await res.json()).message;
-      };
-      r.onerror = e => st.innerText = 'Error: ' + e.error;
-      r.onend = () => {
-        vb.classList.remove('on');
-        vb.innerText = '🎙️ Tap to Speak Command';
-      };
-      r.start();
-    }
-
-    let lx = 0, ly = 0, mv = false, tc = 0;
-    pad.addEventListener('touchstart', e => {
-      e.preventDefault();
-      tc = e.touches.length;
-      lx = e.touches[0].clientX;
-      ly = e.touches[0].clientY;
-      mv = false;
-    }, { passive: false });
-
-    pad.addEventListener('touchmove', e => {
-      e.preventDefault();
-      const dx = (e.touches[0].clientX - lx) * 1.8;
-      const dy = (e.touches[0].clientY - ly) * 1.8;
-      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-        mv = true;
-        const payload = e.touches.length === 2
-          ? { type: 'scroll', dy: Math.round(-dy * 2) }
-          : { type: 'move', dx: Math.round(dx), dy: Math.round(dy) };
-        ws.send(JSON.stringify(payload));
-        lx = e.touches[0].clientX;
-        ly = e.touches[0].clientY;
-      }
-    }, { passive: false });
-
-    pad.addEventListener('touchend', e => {
-      e.preventDefault();
-      if (!mv && tc === 1) ms('left_click');
-    }, { passive: false });
-
-    function ms(a) {
-      ws.send(JSON.stringify({ type: a }));
-    }
-
-    async function cmd(a) {
-      st.innerText = (await (await fetch('/api/' + a, { method: 'POST' })).json()).message;
-    }
-
-    async function txt() {
-      const i = document.getElementById('tin');
-      if (i.value) {
-        const res = await fetch('/api/type', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: i.value })
-        });
-        st.innerText = (await res.json()).message;
-        i.value = '';
-      }
-    }
-  </script>
-</body>
-</html>
-"""
+class TypePayload(BaseModel):
+    text: str
+    press_enter: bool = True
 
 
-def gen_frames():
+class PinPayload(BaseModel):
+    pin: str
+
+
+class KeyPayload(BaseModel):
+    key: str
+
+
+class ShortcutPayload(BaseModel):
+    name: str
+
+
+class BrightnessPayload(BaseModel):
+    value: int = Field(..., ge=0, le=100)
+
+
+class ShutdownPayload(BaseModel):
+    minutes: int = Field(15, ge=1, le=1440)
+
+
+# ---------------------------------------------------------------------------
+# Auth Helpers
+# ---------------------------------------------------------------------------
+def _token_valid(candidate: Optional[str]) -> bool:
+    if not AUTH_REQUIRED:
+        return True
+    if not candidate:
+        return False
+    return hmac.compare_digest(candidate.strip(), AUTH_TOKEN)
+
+
+def _extract_request_token(
+    x_pocketpilot_token: Optional[str] = Header(default=None),
+    token: Optional[str] = Query(default=None),
+    pp_token: Optional[str] = Cookie(default=None, alias=COOKIE_NAME),
+) -> Optional[str]:
+    return x_pocketpilot_token or token or pp_token
+
+
+def require_auth(
+    x_pocketpilot_token: Optional[str] = Header(default=None),
+    token: Optional[str] = Query(default=None),
+    pp_token: Optional[str] = Cookie(default=None, alias=COOKIE_NAME),
+):
+    candidate = _extract_request_token(x_pocketpilot_token, token, pp_token)
+    if not _token_valid(candidate):
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+
+def _require_pyautogui():
+    if pyautogui is None:
+        raise HTTPException(status_code=503, detail="pyautogui is not available on this host")
+
+
+def _paste_unicode(text: str) -> bool:
+    if pyperclip is None or pyautogui is None:
+        return False
+    prev_clip = None
+    try:
+        prev_clip = pyperclip.paste()
+    except Exception:
+        prev_clip = None
+    try:
+        pyperclip.copy(text)
+        pyautogui.hotkey("command" if IS_MAC else "ctrl", "v")
+        time.sleep(0.05)
+        if prev_clip is not None:
+            try:
+                pyperclip.copy(prev_clip)
+            except Exception:
+                pass
+        return True
+    except Exception:
+        return False
+
+
+def _type_text(text: str, press_enter: bool = False) -> str:
+    _require_pyautogui()
+    if all(32 <= ord(ch) <= 126 or ch in "\t\n\r" for ch in text):
+        pyautogui.write(text, interval=0.015)
+        method = "typed"
+    elif _paste_unicode(text):
+        method = "pasted"
+    else:
+        pyautogui.write(text, interval=0.015)
+        method = "typed (ASCII only; install pyperclip for Unicode)"
+    if press_enter:
+        pyautogui.press("enter")
+    return method
+
+
+def _sanitize_filename(name: str) -> str:
+    base = Path(name or "upload").name
+    cleaned = re.sub(r"[^A-Za-z0-9._\- ]+", "_", base).strip(" ._")
+    return cleaned or f"upload_{int(time.time())}"
+
+
+def _get_monitor(sct, monitor_id: int):
+    # sct.monitors[0] is all monitors combined; [1..] are individual displays
+    if 1 <= monitor_id < len(sct.monitors):
+        return sct.monitors[monitor_id], monitor_id
+    if len(sct.monitors) > 1:
+        return sct.monitors[1], 1
+    return sct.monitors[0], 0
+
+
+def _capture_monitor_image(monitor_id: int = 1, max_size=None, draw_cursor: bool = False):
+    if mss is None:
+        raise HTTPException(status_code=503, detail="mss is not available on this host")
     with mss.mss() as sct:
-        mon = sct.monitors[1]
-        while True:
-            raw = sct.grab(mon)
-            img = Image.frombytes("RGB", raw.size, raw.rgb)
-            
-            # Get cursor position relative to primary monitor & scale to thumbnail
+        mon, resolved_id = _get_monitor(sct, monitor_id)
+        raw = sct.grab(mon)
+        img = Image.frombytes("RGB", raw.size, raw.rgb)
+        if max_size is not None:
+            img.thumbnail(max_size)
+        if draw_cursor and pyautogui is not None:
             mx, my = pyautogui.position()
-            scale_x = 640 / raw.width
-            scale_y = 360 / raw.height
-            img.thumbnail((640, 360))
-            
-            cx = int((mx - mon["left"]) * scale_x)
-            cy = int((my - mon["top"]) * scale_y)
-            
-            # Draw a visible cursor dot with a white border
-            draw = ImageDraw.Draw(img)
-            draw.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), fill="#1DB954", outline="white", width=2)
-            
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=45)
-            yield (b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buf.getvalue() + b"\r\n")
-            time.sleep(0.15)
+            if (
+                mon["left"] <= mx < mon["left"] + raw.width
+                and mon["top"] <= my < mon["top"] + raw.height
+            ):
+                # Compute scale from actual resized dimensions to avoid aspect-ratio drift
+                scale_x = img.width / raw.width
+                scale_y = img.height / raw.height
+                cx = max(0, min(img.width - 1, int((mx - mon["left"]) * scale_x)))
+                cy = max(0, min(img.height - 1, int((my - mon["top"]) * scale_y)))
+                draw = ImageDraw.Draw(img)
+                draw.ellipse(
+                    (cx - 6, cy - 6, cx + 6, cy + 6),
+                    fill="#1DB954",
+                    outline="white",
+                    width=2,
+                )
+        return img, resolved_id
 
 
+def get_local_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(1.0)
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except Exception:
+        try:
+            ip = socket.gethostbyname(socket.gethostname())
+            if ip and not ip.startswith("127."):
+                return ip
+        except Exception:
+            pass
+    return "127.0.0.1"
 
-@app.get("/video_feed")
-def video_feed():
+
+# ---------------------------------------------------------------------------
+# Routes: Frontend & Auth
+# ---------------------------------------------------------------------------
+@app.get("/", response_class=HTMLResponse)
+def home(token: Optional[str] = Query(default=None)):
+    if not STATIC_INDEX.exists():
+        raise HTTPException(status_code=500, detail="Frontend file static/index.html is missing")
+    html = STATIC_INDEX.read_text(encoding="utf-8")
+    resp = HTMLResponse(content=html)
+    if token and _token_valid(token):
+        resp.set_cookie(
+            key=COOKIE_NAME,
+            value=token.strip(),
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+    return resp
+
+
+@app.get("/api/auth/check")
+def auth_check(
+    x_pocketpilot_token: Optional[str] = Header(default=None),
+    token: Optional[str] = Query(default=None),
+    pp_token: Optional[str] = Cookie(default=None, alias=COOKIE_NAME),
+):
+    candidate = _extract_request_token(x_pocketpilot_token, token, pp_token)
+    return {
+        "authenticated": _token_valid(candidate),
+        "auth_required": AUTH_REQUIRED,
+        "features": {
+            "gamepad": GAMEPAD_OK,
+            "screen": mss is not None,
+            "clipboard": pyperclip is not None,
+            "brightness": sbc is not None,
+            "windows": gw is not None,
+            "control": pyautogui is not None,
+            "platform": platform.system(),
+        },
+    }
+
+
+@app.post("/api/auth/login")
+def auth_login(p: PinPayload):
+    if not _token_valid(p.pin):
+        return JSONResponse(status_code=401, content={"ok": False, "message": "Invalid PIN"})
+    resp = JSONResponse(content={"ok": True, "message": "Unlocked"})
+    resp.set_cookie(
+        key=COOKIE_NAME,
+        value=p.pin.strip(),
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+def auth_logout():
+    resp = JSONResponse(content={"ok": True, "message": "Locked"})
+    resp.delete_cookie(key=COOKIE_NAME, path="/")
+    return resp
+
+
+# ---------------------------------------------------------------------------
+# Routes: Screen, Monitors & Screenshot
+# ---------------------------------------------------------------------------
+@app.get("/api/monitors", dependencies=[Depends(require_auth)])
+def list_monitors():
+    if mss is None:
+        return {"monitors": []}
+    with mss.mss() as sct:
+        mons = []
+        for idx in range(1, len(sct.monitors)):
+            m = sct.monitors[idx]
+            mons.append(
+                {
+                    "id": idx,
+                    "label": f"Display {idx} ({m['width']}x{m['height']})",
+                    "width": m["width"],
+                    "height": m["height"],
+                    "left": m["left"],
+                    "top": m["top"],
+                }
+            )
+        if not mons and sct.monitors:
+            m = sct.monitors[0]
+            mons.append(
+                {
+                    "id": 0,
+                    "label": f"Primary ({m['width']}x{m['height']})",
+                    "width": m["width"],
+                    "height": m["height"],
+                    "left": m["left"],
+                    "top": m["top"],
+                }
+            )
+        return {"monitors": mons}
+
+
+def gen_frames(monitor_id: int = 1, quality_key: str = "med"):
+    preset = QUALITY_PRESETS.get(quality_key, QUALITY_PRESETS["med"])
+    max_size = (preset["width"], preset["height"])
+    jpg_quality = preset["quality"]
+    delay = preset["delay"]
+
+    if mss is None:
+        return
+
+    with mss.mss() as sct:
+        mon, _ = _get_monitor(sct, monitor_id)
+        try:
+            while True:
+                raw = sct.grab(mon)
+                img = Image.frombytes("RGB", raw.size, raw.rgb)
+                img.thumbnail(max_size)
+
+                if pyautogui is not None:
+                    mx, my = pyautogui.position()
+                    if (
+                        mon["left"] <= mx < mon["left"] + raw.width
+                        and mon["top"] <= my < mon["top"] + raw.height
+                    ):
+                        scale_x = img.width / raw.width
+                        scale_y = img.height / raw.height
+                        cx = max(0, min(img.width - 1, int((mx - mon["left"]) * scale_x)))
+                        cy = max(0, min(img.height - 1, int((my - mon["top"]) * scale_y)))
+                        draw = ImageDraw.Draw(img)
+                        draw.ellipse(
+                            (cx - 6, cy - 6, cx + 6, cy + 6),
+                            fill="#1DB954",
+                            outline="white",
+                            width=2,
+                        )
+
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=jpg_quality)
+                yield (
+                    b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+                    + buf.getvalue()
+                    + b"\r\n"
+                )
+                time.sleep(delay)
+        except (GeneratorExit, BrokenPipeError, ConnectionResetError):
+            return
+
+
+@app.get("/video_feed", dependencies=[Depends(require_auth)])
+def video_feed(
+    monitor: int = Query(default=1, ge=0),
+    quality: str = Query(default="med"),
+):
+    if mss is None:
+        raise HTTPException(status_code=503, detail="Screen capture unavailable")
     return StreamingResponse(
-        gen_frames(),
+        gen_frames(monitor_id=monitor, quality_key=quality),
         media_type="multipart/x-mixed-replace; boundary=frame",
     )
 
 
-@app.get("/api/stats")
+@app.get("/api/screenshot", dependencies=[Depends(require_auth)])
+def take_screenshot(monitor: int = Query(default=1, ge=0)):
+    img, resolved_id = _capture_monitor_image(monitor_id=monitor, max_size=None, draw_cursor=False)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    filename = f"pocketpilot_display{resolved_id}_{int(time.time())}.png"
+    return Response(
+        content=buf.getvalue(),
+        media_type="image/png",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Routes: Stats & Windows
+# ---------------------------------------------------------------------------
+@app.get("/api/stats", dependencies=[Depends(require_auth)])
 def get_stats():
+    if psutil is None:
+        return {"battery": "N/A", "cpu": 0, "ram": 0, "brightness": None}
     bat = psutil.sensors_battery()
-    b_str = f"{bat.percent}%{'⚡' if bat.power_plugged else ''}" if bat else "AC"
+    b_str = f"{round(bat.percent)}%{'⚡' if bat.power_plugged else ''}" if bat else "AC"
+    bright = None
+    if sbc is not None:
+        try:
+            vals = sbc.get_brightness(display=0)
+            if vals:
+                bright = int(vals[0])
+        except Exception:
+            bright = None
     return {
         "battery": b_str,
-        "cpu": psutil.cpu_percent(),
-        "ram": psutil.virtual_memory().percent,
+        "cpu": round(psutil.cpu_percent(), 1),
+        "ram": round(psutil.virtual_memory().percent, 1),
+        "brightness": bright,
     }
 
 
-@app.get("/api/windows")
+@app.get("/api/windows", dependencies=[Depends(require_auth)])
 def list_windows():
-    return {"windows": [w.title for w in gw.getAllWindows() if w.title.strip()]}
+    if gw is None:
+        return {"windows": []}
+    try:
+        titles = [w.title for w in gw.getAllWindows() if w.title and w.title.strip()]
+        # Deduplicate while preserving order
+        seen = set()
+        unique = []
+        for t in titles:
+            if t not in seen:
+                seen.add(t)
+                unique.append(t)
+        return {"windows": unique}
+    except Exception:
+        return {"windows": []}
 
 
-@app.post("/api/focus_window")
+@app.post("/api/focus_window", dependencies=[Depends(require_auth)])
 def focus_window(p: TextPayload):
-    wins = gw.getWindowsWithTitle(p.text)
-    if wins:
-        try:
-            if wins[0].isMinimized:
-                wins[0].restore()
-            wins[0].activate()
-            return {"message": f"Focused: {p.text[:20]}"}
-        except Exception:
-            pass
+    if gw is None:
+        return {"message": "Window switching unavailable"}
+    try:
+        all_wins = [w for w in gw.getAllWindows() if w.title and w.title.strip()]
+        # Prefer exact title match before falling back to substring match
+        target = next((w for w in all_wins if w.title == p.text), None)
+        if target is None:
+            wins = gw.getWindowsWithTitle(p.text)
+            target = wins[0] if wins else None
+        if target is not None:
+            if target.isMinimized:
+                target.restore()
+            target.activate()
+            return {"message": f"Focused: {target.title[:28]}"}
+    except Exception:
+        pass
     return {"message": "Could not focus window"}
 
 
-@app.get("/", response_class=HTMLResponse)
-def home():
-    return HTML_PAGE
+# ---------------------------------------------------------------------------
+# Routes: Clipboard & File Upload Dropzone
+# ---------------------------------------------------------------------------
+@app.get("/api/clipboard", dependencies=[Depends(require_auth)])
+def get_clipboard():
+    if pyperclip is None:
+        raise HTTPException(status_code=503, detail="pyperclip is not installed")
+    try:
+        return {"text": pyperclip.paste() or ""}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Clipboard read failed: {exc}")
 
 
+@app.post("/api/clipboard", dependencies=[Depends(require_auth)])
+def set_clipboard(p: TextPayload):
+    if pyperclip is None:
+        raise HTTPException(status_code=503, detail="pyperclip is not installed")
+    try:
+        pyperclip.copy(p.text)
+        return {"message": f"Copied {len(p.text)} chars to PC clipboard"}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Clipboard write failed: {exc}")
+
+
+@app.post("/api/upload", dependencies=[Depends(require_auth)])
+async def upload_file(file: UploadFile = File(...)):
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    safe_name = _sanitize_filename(file.filename or "upload.bin")
+    dest = UPLOAD_DIR / safe_name
+
+    # Avoid silently overwriting existing files
+    if dest.exists():
+        stem = dest.stem
+        suffix = dest.suffix
+        dest = UPLOAD_DIR / f"{stem}_{int(time.time())}{suffix}"
+
+    total = 0
+    try:
+        with dest.open("wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    out.close()
+                    dest.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit",
+                    )
+                out.write(chunk)
+    finally:
+        await file.close()
+
+    return {
+        "message": f"Saved {dest.name} ({round(total / 1024, 1)} KB)",
+        "filename": dest.name,
+        "path": str(dest),
+        "bytes": total,
+    }
+
+
+# ---------------------------------------------------------------------------
+# WebSocket: Trackpad, Air Mouse & Gamepad
+# ---------------------------------------------------------------------------
 @app.websocket("/ws")
 async def ws_end(ws: WebSocket):
+    candidate = (
+        ws.query_params.get("token")
+        or ws.headers.get("x-pocketpilot-token")
+        or ws.cookies.get(COOKIE_NAME)
+    )
+    if not _token_valid(candidate):
+        await ws.close(code=1008)
+        return
+
     await ws.accept()
     bmap = (
         {
@@ -541,92 +581,246 @@ async def ws_end(ws: WebSocket):
             "X": vg.XUSB_BUTTON.XUSB_GAMEPAD_X,
             "Y": vg.XUSB_BUTTON.XUSB_GAMEPAD_Y,
             "START": vg.XUSB_BUTTON.XUSB_GAMEPAD_START,
+            "BACK": vg.XUSB_BUTTON.XUSB_GAMEPAD_BACK,
+            "LB": vg.XUSB_BUTTON.XUSB_GAMEPAD_LEFT_SHOULDER,
+            "RB": vg.XUSB_BUTTON.XUSB_GAMEPAD_RIGHT_SHOULDER,
             "DPAD_UP": vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_UP,
             "DPAD_DOWN": vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_DOWN,
             "DPAD_LEFT": vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_LEFT,
             "DPAD_RIGHT": vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_RIGHT,
         }
-        if GAMEPAD_OK
+        if GAMEPAD_OK and vg is not None
         else {}
     )
+
     try:
         while True:
             d = await ws.receive_json()
+            if not isinstance(d, dict):
+                continue
             t = d.get("type")
-            if t == "move":
-                pyautogui.moveRel(d.get("dx", 0), d.get("dy", 0))
-            elif t == "scroll":
-                pyautogui.scroll(d.get("dy", 0))
-            elif t == "left_click":
+
+            if t == "move" and pyautogui is not None:
+                dx = int(round(float(d.get("dx", 0))))
+                dy = int(round(float(d.get("dy", 0))))
+                if dx or dy:
+                    pyautogui.moveRel(dx, dy)
+            elif t == "scroll" and pyautogui is not None:
+                dy = int(round(float(d.get("dy", 0))))
+                if dy:
+                    pyautogui.scroll(dy)
+            elif t == "left_click" and pyautogui is not None:
                 pyautogui.click()
-            elif t == "right_click":
+            elif t == "double_click" and pyautogui is not None:
+                pyautogui.doubleClick()
+            elif t == "right_click" and pyautogui is not None:
                 pyautogui.rightClick()
-            elif t == "tap_screen":
-                sw, sh = pyautogui.size()
-                pyautogui.click(int(d["rx"] * sw), int(d["ry"] * sh))
-            elif t == "pad_btn" and GAMEPAD_OK:
-                b, s = d.get("button"), d.get("state", 0)
+            elif t == "mouse_down" and pyautogui is not None:
+                pyautogui.mouseDown()
+            elif t == "mouse_up" and pyautogui is not None:
+                pyautogui.mouseUp()
+            elif t == "tap_screen" and pyautogui is not None:
+                rx = max(0.0, min(1.0, float(d.get("rx", 0))))
+                ry = max(0.0, min(1.0, float(d.get("ry", 0))))
+                monitor_id = int(d.get("monitor", 1))
+                if mss is not None:
+                    with mss.mss() as sct:
+                        mon, _ = _get_monitor(sct, monitor_id)
+                        x = int(mon["left"] + rx * mon["width"])
+                        y = int(mon["top"] + ry * mon["height"])
+                else:
+                    sw, sh = pyautogui.size()
+                    x = int(rx * sw)
+                    y = int(ry * sh)
+                pyautogui.click(x, y)
+            elif t == "pad_btn" and GAMEPAD_OK and gamepad is not None:
+                b = d.get("button")
+                s = float(d.get("state", 0))
                 if b == "RT":
-                    gamepad.right_trigger_float(float(s))
+                    gamepad.right_trigger_float(max(0.0, min(1.0, s)))
                 elif b == "LT":
-                    gamepad.left_trigger_float(float(s))
+                    gamepad.left_trigger_float(max(0.0, min(1.0, s)))
                 elif b in bmap:
-                    action = gamepad.press_button if s == 1 else gamepad.release_button
-                    action(bmap[b])
+                    if int(s) == 1:
+                        gamepad.press_button(bmap[b])
+                    else:
+                        gamepad.release_button(bmap[b])
                 gamepad.update()
-            elif t == "pad_steer" and GAMEPAD_OK:
-                gamepad.left_joystick_float(
-                    x_value_float=float(d.get("value", 0)),
-                    y_value_float=0.0,
-                )
+            elif t == "pad_steer" and GAMEPAD_OK and gamepad is not None:
+                val = max(-1.0, min(1.0, float(d.get("value", 0))))
+                gamepad.left_joystick_float(x_value_float=val, y_value_float=0.0)
                 gamepad.update()
-    except WebSocketDisconnect:
-        if GAMEPAD_OK:
-            gamepad.reset()
-            gamepad.update()
+            elif t == "pad_stick" and GAMEPAD_OK and gamepad is not None:
+                stick = d.get("stick", "left")
+                vx = max(-1.0, min(1.0, float(d.get("x", 0))))
+                vy = max(-1.0, min(1.0, float(d.get("y", 0))))
+                if stick == "right":
+                    gamepad.right_joystick_float(x_value_float=vx, y_value_float=vy)
+                else:
+                    gamepad.left_joystick_float(x_value_float=vx, y_value_float=vy)
+                gamepad.update()
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        if GAMEPAD_OK and gamepad is not None:
+            try:
+                gamepad.reset()
+                gamepad.update()
+            except Exception:
+                pass
 
 
-@app.post("/api/voice")
+# ---------------------------------------------------------------------------
+# Routes: Voice, Typing, Keys, Shortcuts, Brightness & Actions
+# ---------------------------------------------------------------------------
+@app.post("/api/voice", dependencies=[Depends(require_auth)])
 def voice_cmd(p: TextPayload):
-    c = p.text.lower()
+    _require_pyautogui()
+    raw = p.text.strip()
+    c = raw.lower()
+
     if any(w in c for w in ("play", "pause")):
         pyautogui.press("playpause")
         return {"message": "Play/Pause"}
     if "next" in c:
         pyautogui.press("nexttrack")
-        return {"message": "Next"}
+        return {"message": "Next track"}
     if "prev" in c or "back" in c:
         pyautogui.press("prevtrack")
-        return {"message": "Previous"}
-    if "volume up" in c:
+        return {"message": "Previous track"}
+    if "volume up" in c or "louder" in c:
         pyautogui.press("volumeup", presses=5)
-        return {"message": "Vol +"}
-    if "volume down" in c:
+        return {"message": "Volume +"}
+    if "volume down" in c or "quieter" in c:
         pyautogui.press("volumedown", presses=5)
-        return {"message": "Vol -"}
-    if "mute" in c:
+        return {"message": "Volume -"}
+    if "mute" in c or "unmute" in c:
         pyautogui.press("volumemute")
-        return {"message": "Muted"}
+        return {"message": "Toggled Mute"}
+    if "brightness up" in c or "brighter" in c:
+        return control_pc("brightup")
+    if "brightness down" in c or "dim" in c:
+        return control_pc("brightdown")
+    if "scroll down" in c:
+        pyautogui.scroll(-500)
+        return {"message": "Scrolled down"}
+    if "scroll up" in c:
+        pyautogui.scroll(500)
+        return {"message": "Scrolled up"}
+    if c in ("enter", "return"):
+        pyautogui.press("enter")
+        return {"message": "Pressed Enter"}
+    if c in ("escape", "esc"):
+        pyautogui.press("esc")
+        return {"message": "Pressed Esc"}
+    if c == "backspace":
+        pyautogui.press("backspace")
+        return {"message": "Pressed Backspace"}
+    if c == "tab":
+        pyautogui.press("tab")
+        return {"message": "Pressed Tab"}
+    if c == "copy":
+        return trigger_shortcut(ShortcutPayload(name="copy"))
+    if c == "paste":
+        return trigger_shortcut(ShortcutPayload(name="paste"))
+    if c == "undo":
+        return trigger_shortcut(ShortcutPayload(name="undo"))
     if "lock" in c:
         return control_pc("lock")
     if "desktop" in c:
         return control_pc("minimize")
     if c.startswith(("type ", "search ")):
-        txt = c.split(" ", 1)[1]
-        pyautogui.write(txt, interval=0.02)
-        pyautogui.press("enter")
-        return {"message": f"Typed: {txt}"}
-    return {"message": f"Unknown: {p.text}"}
+        # Preserve original casing from the speech transcript
+        txt = raw.split(" ", 1)[1]
+        _type_text(txt, press_enter=True)
+        return {"message": f"Typed: {txt[:28]}"}
+    return {"message": f"Unknown: {raw}"}
 
 
-@app.post("/api/type")
-def type_txt(p: TextPayload):
-    pyautogui.write(p.text, interval=0.02)
-    pyautogui.press("enter")
-    return {"message": f"Typed: {p.text[:20]}"}
+@app.post("/api/type", dependencies=[Depends(require_auth)])
+def type_txt(p: TypePayload):
+    if not p.text:
+        return {"message": "Nothing to send"}
+    _type_text(p.text, press_enter=p.press_enter)
+    suffix = " + Enter" if p.press_enter else ""
+    return {"message": f"Sent{suffix}: {p.text[:24]}"}
 
 
-@app.post("/api/{action}")
+ALLOWED_KEYS = {
+    "enter",
+    "backspace",
+    "tab",
+    "esc",
+    "space",
+    "up",
+    "down",
+    "left",
+    "right",
+    "delete",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+}
+
+
+@app.post("/api/key", dependencies=[Depends(require_auth)])
+def press_key(p: KeyPayload):
+    _require_pyautogui()
+    k = p.key.lower().strip()
+    if k not in ALLOWED_KEYS:
+        raise HTTPException(status_code=400, detail=f"Unsupported key: {k}")
+    pyautogui.press(k)
+    return {"message": f"Key: {k}"}
+
+
+@app.post("/api/shortcut", dependencies=[Depends(require_auth)])
+def trigger_shortcut(p: ShortcutPayload):
+    _require_pyautogui()
+    mod = "command" if IS_MAC else "ctrl"
+    combos = {
+        "copy": (mod, "c"),
+        "paste": (mod, "v"),
+        "cut": (mod, "x"),
+        "undo": (mod, "z"),
+        "redo": (mod, "y"),
+        "select_all": (mod, "a"),
+        "new_tab": (mod, "t"),
+        "close_tab": (mod, "w"),
+        "alt_tab": ("alt", "tab"),
+        "win_tab": ("win", "tab"),
+        "desktop": ("win", "d"),
+        "close_window": ("alt", "f4"),
+        "task_mgr": ("ctrl", "shift", "esc"),
+        "screenshot_win": ("win", "shift", "s"),
+    }
+    name = p.name.lower().strip()
+    if name not in combos:
+        raise HTTPException(status_code=400, detail=f"Unsupported shortcut: {name}")
+    pyautogui.hotkey(*combos[name])
+    return {"message": f"Shortcut: {name}"}
+
+
+@app.post("/api/brightness", dependencies=[Depends(require_auth)])
+def set_brightness(p: BrightnessPayload):
+    if sbc is None:
+        return {"message": "Brightness unavailable"}
+    try:
+        sbc.set_brightness(p.value, display=0)
+        return {"message": f"Brightness: {p.value}%", "value": p.value}
+    except Exception:
+        return {"message": "Brightness unavailable"}
+
+
+@app.post("/api/shutdown", dependencies=[Depends(require_auth)])
+def schedule_shutdown(p: ShutdownPayload):
+    if not IS_WINDOWS:
+        return {"message": "Scheduled shutdown is Windows-only"}
+    subprocess.run(["shutdown", "/s", "/t", str(p.minutes * 60)], check=False)
+    return {"message": f"Shutdown scheduled in {p.minutes}m"}
+
+
+@app.post("/api/{action}", dependencies=[Depends(require_auth)])
 def control_pc(action: str):
     keys = {
         "playpause": "playpause",
@@ -641,42 +835,71 @@ def control_pc(action: str):
         "esc_key": "esc",
     }
     if action in keys:
+        _require_pyautogui()
         pyautogui.press(keys[action])
         return {"message": f"Sent: {action}"}
     if action in ("brightup", "brightdown"):
+        if sbc is None:
+            return {"message": "Brightness unavailable"}
         try:
             current = sbc.get_brightness(display=0)[0]
-            v = max(0, min(100, current + (15 if action == "brightup" else -15)))
+            v = max(0, min(100, int(current) + (15 if action == "brightup" else -15)))
             sbc.set_brightness(v, display=0)
-            return {"message": f"Brightness: {v}%"}
+            return {"message": f"Brightness: {v}%", "value": v}
         except Exception:
             return {"message": "Brightness unavailable"}
     if action == "minimize":
+        _require_pyautogui()
         pyautogui.hotkey("win", "d")
         return {"message": "Desktop"}
     if action == "lock":
-        subprocess.run(["rundll32.exe", "user32.dll,LockWorkStation"])
-        return {"message": "Locked"}
+        if IS_WINDOWS:
+            subprocess.run(["rundll32.exe", "user32.dll,LockWorkStation"], check=False)
+            return {"message": "Locked"}
+        return {"message": "Lock is currently Windows-only"}
+    if action == "sleep":
+        if IS_WINDOWS:
+            subprocess.run(
+                ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"], check=False
+            )
+            return {"message": "Sleeping"}
+        return {"message": "Sleep is currently Windows-only"}
+    if action == "restart_1":
+        if IS_WINDOWS:
+            subprocess.run(["shutdown", "/r", "/t", "60"], check=False)
+            return {"message": "Restart in 1m"}
+        return {"message": "Restart is currently Windows-only"}
     if action == "shutdown_15":
-        os.system("shutdown /s /t 900")
-        return {"message": "Off in 15m"}
+        if IS_WINDOWS:
+            subprocess.run(["shutdown", "/s", "/t", "900"], check=False)
+            return {"message": "Off in 15m"}
+        return {"message": "Shutdown is currently Windows-only"}
     if action == "cancel_shutdown":
-        os.system("shutdown /a")
-        return {"message": "Cancelled"}
-    return {"message": "Unknown"}
+        if IS_WINDOWS:
+            subprocess.run(["shutdown", "/a"], check=False)
+            return {"message": "Cancelled"}
+        return {"message": "Cancel shutdown is currently Windows-only"}
+    return {"message": "Unknown action"}
 
 
 if __name__ == "__main__":
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.connect(("8.8.8.8", 80))
-    ip = s.getsockname()[0]
-    s.close()
+    import uvicorn
 
-    url = f"http://{ip}:8000"
-    qr = qrcode.QRCode(border=1)
-    qr.add_data(url)
-    qr.make(fit=True)
-    qr.print_ascii(invert=True)
-    print(f"\n👉 {url}\n")
+    ip = get_local_ip()
+    port = int(os.environ.get("POCKETPILOT_PORT", "8000"))
+    base_url = f"http://{ip}:{port}"
+    url = f"{base_url}/?token={AUTH_TOKEN}" if AUTH_REQUIRED else base_url
 
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    if qrcode is not None:
+        qr = qrcode.QRCode(border=1)
+        qr.add_data(url)
+        qr.make(fit=True)
+        qr.print_ascii(invert=True)
+
+    print(f"\nPocketPilot URL: {url}")
+    if AUTH_REQUIRED:
+        print(f"PIN: {AUTH_TOKEN}  (set POCKETPILOT_PIN to customize, or POCKETPILOT_NO_AUTH=1 to disable)\n")
+    else:
+        print("WARNING: Authentication is disabled (POCKETPILOT_NO_AUTH=1).\n")
+
+    uvicorn.run(app, host="0.0.0.0", port=port)

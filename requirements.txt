@@ -1,7 +1,6 @@
-Required modules:
-
+# PocketPilot Python dependencies
 fastapi
-uvicorn
+uvicorn[standard]
 pillow
 mss
 psutil
@@ -10,4 +9,8 @@ pygetwindow
 qrcode
 screen-brightness-control
 pydantic
+pyperclip
+python-multipart
+
+# Optional: virtual Xbox 360 gamepad (Windows + ViGEmBus driver)
 vgamepad

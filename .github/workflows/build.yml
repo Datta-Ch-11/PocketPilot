@@ -1,0 +1,80 @@
+name: Build Standalone Host Binaries
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows
+            artifact: PocketPilot-Windows
+            file: dist/PocketPilot-Windows.exe
+          - os: macos-latest
+            label: macOS
+            artifact: PocketPilot-macOS
+            file: dist/PocketPilot-macOS
+          - os: ubuntu-latest
+            label: Linux
+            artifact: PocketPilot-Linux
+            file: dist/PocketPilot-Linux
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            pip install -r requirements.txt pyinstaller
+          else
+            # vgamepad is Windows-only (requires ViGEmBus)
+            grep -vi '^vgamepad' requirements.txt > requirements-unix.txt
+            pip install -r requirements-unix.txt pyinstaller
+          fi
+
+      - name: Build executable
+        shell: bash
+        run: python build.py
+
+      - name: Upload standalone binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

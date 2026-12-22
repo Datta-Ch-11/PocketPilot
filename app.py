@@ -6,6 +6,7 @@ import re
 import secrets
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Optional
@@ -75,13 +76,15 @@ except Exception:
     gamepad = None
     GAMEPAD_OK = False
 
-BASE_DIR = Path(__file__).resolve().parent
+IS_FROZEN = getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS")
+BASE_DIR = Path(sys._MEIPASS) if IS_FROZEN else Path(__file__).resolve().parent  # type: ignore[attr-defined]
 STATIC_INDEX = BASE_DIR / "static" / "index.html"
 UPLOAD_DIR = Path.home() / "Downloads" / "PocketPilot"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 COOKIE_NAME = "pp_token"
 IS_WINDOWS = platform.system() == "Windows"
 IS_MAC = platform.system() == "Darwin"
+IS_LINUX = platform.system() == "Linux"
 
 AUTH_REQUIRED = os.environ.get("POCKETPILOT_NO_AUTH", "0") != "1"
 AUTH_TOKEN = os.environ.get("POCKETPILOT_PIN", "").strip() or f"{secrets.randbelow(900000) + 100000}"
@@ -797,22 +800,40 @@ def press_key(p: KeyPayload):
 def trigger_shortcut(p: ShortcutPayload):
     _require_pyautogui()
     mod = "command" if IS_MAC else "ctrl"
-    combos = {
-        "copy": (mod, "c"),
-        "paste": (mod, "v"),
-        "cut": (mod, "x"),
-        "undo": (mod, "z"),
-        "redo": (mod, "y"),
-        "select_all": (mod, "a"),
-        "new_tab": (mod, "t"),
-        "close_tab": (mod, "w"),
-        "alt_tab": ("alt", "tab"),
-        "win_tab": ("win", "tab"),
-        "desktop": ("win", "d"),
-        "close_window": ("alt", "f4"),
-        "task_mgr": ("ctrl", "shift", "esc"),
-        "screenshot_win": ("win", "shift", "s"),
-    }
+    if IS_MAC:
+        combos = {
+            "copy": (mod, "c"),
+            "paste": (mod, "v"),
+            "cut": (mod, "x"),
+            "undo": (mod, "z"),
+            "redo": (mod, "shift", "z"),
+            "select_all": (mod, "a"),
+            "new_tab": (mod, "t"),
+            "close_tab": (mod, "w"),
+            "alt_tab": (mod, "tab"),
+            "win_tab": ("ctrl", "up"),
+            "desktop": (mod, "f3"),
+            "close_window": (mod, "q"),
+            "task_mgr": (mod, "option", "esc"),
+            "screenshot_win": (mod, "shift", "4"),
+        }
+    else:
+        combos = {
+            "copy": (mod, "c"),
+            "paste": (mod, "v"),
+            "cut": (mod, "x"),
+            "undo": (mod, "z"),
+            "redo": (mod, "y"),
+            "select_all": (mod, "a"),
+            "new_tab": (mod, "t"),
+            "close_tab": (mod, "w"),
+            "alt_tab": ("alt", "tab"),
+            "win_tab": ("win", "tab") if IS_WINDOWS else ("super", "tab"),
+            "desktop": ("win", "d") if IS_WINDOWS else ("ctrl", "alt", "d"),
+            "close_window": ("alt", "f4"),
+            "task_mgr": ("ctrl", "shift", "esc"),
+            "screenshot_win": ("win", "shift", "s") if IS_WINDOWS else ("printscreen",),
+        }
     name = p.name.lower().strip()
     if name not in combos:
         raise HTTPException(status_code=400, detail=f"Unsupported shortcut: {name}")
@@ -833,14 +854,41 @@ def set_brightness(p: BrightnessPayload):
 
 @app.post("/api/shutdown", dependencies=[Depends(require_auth)])
 def schedule_shutdown(p: ShutdownPayload):
-    if not IS_WINDOWS:
-        return {"message": "Scheduled shutdown is Windows-only"}
-    subprocess.run(["shutdown", "/s", "/t", str(p.minutes * 60)], check=False)
-    return {"message": f"Shutdown scheduled in {p.minutes}m"}
+    if IS_WINDOWS:
+        subprocess.run(["shutdown", "/s", "/t", str(p.minutes * 60)], check=False)
+        return {"message": f"Shutdown scheduled in {p.minutes}m"}
+    if IS_MAC:
+        subprocess.run(["osascript", "-e", f'display notification "Shutdown requested in {p.minutes}m (admin required)" with title "PocketPilot"'], check=False)
+        res = subprocess.run(["shutdown", "-h", f"+{p.minutes}"], check=False)
+        if res.returncode != 0:
+            return {"message": "macOS shutdown requires admin privileges (sudo)"}
+        return {"message": f"Shutdown scheduled in {p.minutes}m"}
+    if IS_LINUX:
+        res = subprocess.run(["shutdown", "-h", f"+{p.minutes}"], check=False)
+        if res.returncode != 0:
+            return {"message": "Linux shutdown requires elevated privileges"}
+        return {"message": f"Shutdown scheduled in {p.minutes}m"}
+    return {"message": "Scheduled shutdown is not supported on this OS"}
+
+
+def _mac_volume(action: str) -> bool:
+    scripts = {
+        "volup": "set volume output volume ((output volume of (get volume settings)) + 6)",
+        "voldown": "set volume output volume ((output volume of (get volume settings)) - 6)",
+        "mute": "set volume output muted not (output muted of (get volume settings))",
+    }
+    script = scripts.get(action)
+    if not script:
+        return False
+    res = subprocess.run(["osascript", "-e", script], check=False)
+    return res.returncode == 0
 
 
 @app.post("/api/{action}", dependencies=[Depends(require_auth)])
 def control_pc(action: str):
+    if IS_MAC and action in ("volup", "voldown", "mute") and _mac_volume(action):
+        return {"message": f"Sent: {action}"}
+
     keys = {
         "playpause": "playpause",
         "next": "nexttrack",
@@ -869,35 +917,63 @@ def control_pc(action: str):
             return {"message": "Brightness unavailable"}
     if action == "minimize":
         _require_pyautogui()
-        pyautogui.hotkey("win", "d")
+        if IS_MAC:
+            pyautogui.hotkey("command", "f3")
+        elif IS_WINDOWS:
+            pyautogui.hotkey("win", "d")
+        else:
+            pyautogui.hotkey("ctrl", "alt", "d")
         return {"message": "Desktop"}
     if action == "lock":
         if IS_WINDOWS:
             subprocess.run(["rundll32.exe", "user32.dll,LockWorkStation"], check=False)
             return {"message": "Locked"}
-        return {"message": "Lock is currently Windows-only"}
+        if IS_MAC:
+            subprocess.run(
+                ["osascript", "-e", 'tell application "System Events" to keystroke "q" using {control down, command down}'],
+                check=False,
+            )
+            return {"message": "Locked"}
+        if IS_LINUX:
+            res = subprocess.run(["loginctl", "lock-session"], check=False)
+            if res.returncode != 0:
+                subprocess.run(["xdg-screensaver", "lock"], check=False)
+            return {"message": "Locked"}
+        return {"message": "Lock is not supported on this OS"}
     if action == "sleep":
         if IS_WINDOWS:
             subprocess.run(
                 ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"], check=False
             )
             return {"message": "Sleeping"}
-        return {"message": "Sleep is currently Windows-only"}
+        if IS_MAC:
+            subprocess.run(["pmset", "sleepnow"], check=False)
+            return {"message": "Sleeping"}
+        if IS_LINUX:
+            subprocess.run(["systemctl", "suspend"], check=False)
+            return {"message": "Sleeping"}
+        return {"message": "Sleep is not supported on this OS"}
     if action == "restart_1":
         if IS_WINDOWS:
             subprocess.run(["shutdown", "/r", "/t", "60"], check=False)
             return {"message": "Restart in 1m"}
-        return {"message": "Restart is currently Windows-only"}
+        if IS_MAC or IS_LINUX:
+            res = subprocess.run(["shutdown", "-r", "+1"], check=False)
+            return {"message": "Restart in 1m" if res.returncode == 0 else "Restart requires admin privileges"}
+        return {"message": "Restart is not supported on this OS"}
     if action == "shutdown_15":
-        if IS_WINDOWS:
-            subprocess.run(["shutdown", "/s", "/t", "900"], check=False)
-            return {"message": "Off in 15m"}
-        return {"message": "Shutdown is currently Windows-only"}
+        return schedule_shutdown(ShutdownPayload(minutes=15))
     if action == "cancel_shutdown":
         if IS_WINDOWS:
             subprocess.run(["shutdown", "/a"], check=False)
             return {"message": "Cancelled"}
-        return {"message": "Cancel shutdown is currently Windows-only"}
+        if IS_MAC:
+            subprocess.run(["killall", "shutdown"], check=False)
+            return {"message": "Cancelled (if scheduled)"}
+        if IS_LINUX:
+            subprocess.run(["shutdown", "-c"], check=False)
+            return {"message": "Cancelled"}
+        return {"message": "Cancel shutdown is not supported on this OS"}
     return {"message": "Unknown action"}
 
 
@@ -908,6 +984,12 @@ if __name__ == "__main__":
     port = int(os.environ.get("POCKETPILOT_PORT", "8000"))
     base_url = f"http://{ip}:{port}"
     url = f"{base_url}/?token={AUTH_TOKEN}" if AUTH_REQUIRED else base_url
+
+    print(f"=== PocketPilot Host ({platform.system()}) ===")
+    if IS_FROZEN:
+        print("Mode: Standalone Executable")
+    if IS_MAC:
+        print("macOS tip: Grant Accessibility & Screen Recording permissions in System Settings > Privacy & Security.")
 
     if qrcode is not None:
         qr = qrcode.QRCode(border=1)
@@ -921,4 +1003,10 @@ if __name__ == "__main__":
     else:
         print("WARNING: Authentication is disabled (POCKETPILOT_NO_AUTH=1).\n")
 
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    try:
+        uvicorn.run(app, host="0.0.0.0", port=port)
+    except Exception as exc:
+        print(f"\n[Error] PocketPilot stopped unexpectedly: {exc}")
+        if IS_FROZEN:
+            input("Press Enter to exit...")
+        raise

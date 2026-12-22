@@ -26,6 +26,22 @@ pip install -r requirements.txt
 python app.py
 ```
 
+## Standalone Host Executables (No Python Setup Required)
+
+You can run PocketPilot on another **Windows**, **macOS**, or **Linux** machine by sending a single standalone binary — no Python installation or repo clone needed on the host device. The controlling device (phone, PC, or Mac) just opens the printed URL/QR code in a browser and enters the 6-digit PIN.
+
+- **Download prebuilt binaries:** Every push to `main` builds `PocketPilot-Windows.exe`, `PocketPilot-macOS`, and `PocketPilot-Linux` under the repository's **Actions → Build Standalone Host Binaries → Artifacts** tab (and tag pushes like `v1.0.0` attach them to a GitHub Release automatically).
+- **Build locally:**
+  ```bash
+  pip install pyinstaller
+  python build.py
+  ```
+  Output is written to `dist/`.
+
+> **First-run OS permissions:**
+> - **macOS:** Grant **Accessibility** (mouse/keyboard) and **Screen Recording** (live screen) permissions under **System Settings → Privacy & Security**.
+> - **Windows:** Allow the app on **Private networks** when Windows Firewall prompts. (The optional virtual gamepad still requires the ViGEmBus driver.)
+
 ### Optional Environment Variables
 
 | Variable | Description | Default |

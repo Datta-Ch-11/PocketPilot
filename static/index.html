@@ -228,6 +228,137 @@
       line-height: 1.4;
     }
     .warn-box.show { display: block; }
+
+    /* Desktop Control Mode */
+    .mode-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .mode-btn {
+      background: #1d2a22;
+      color: var(--accent);
+      border: 1px solid #2b4a36;
+      padding: 6px 11px;
+      font-size: 12px;
+      border-radius: 10px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .mode-btn.active {
+      background: var(--accent);
+      color: #000;
+      border-color: var(--accent);
+    }
+    .desktop-only { display: none !important; }
+    body.desktop-mode .desktop-only { display: flex !important; }
+    body.desktop-mode .desktop-only-block { display: block !important; }
+    .desktop-only-block { display: none !important; }
+    body.desktop-mode .mobile-only { display: none !important; }
+
+    /* Hide Air Mouse & Gamepad access in Desktop Control Mode (code stays intact) */
+    body.desktop-mode #nav-air,
+    body.desktop-mode #nav-game,
+    body.desktop-mode #airView,
+    body.desktop-mode #gameView {
+      display: none !important;
+    }
+
+    body.desktop-mode .wrap,
+    body.desktop-mode .panel {
+      max-width: 1320px;
+    }
+
+    body.desktop-mode #stdView.active {
+      display: grid;
+      grid-template-columns: minmax(0, 1.9fr) 360px;
+      gap: 14px;
+      align-items: start;
+    }
+    body.desktop-mode .desk-side {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    body.desktop-mode #screenCard {
+      position: sticky;
+      top: 12px;
+    }
+    body.desktop-mode #sbox {
+      display: block !important;
+      margin-bottom: 0;
+      background: #000;
+      cursor: crosshair;
+    }
+    body.desktop-mode #sfeed {
+      width: 100%;
+      max-height: calc(100vh - 200px);
+      object-fit: contain;
+      cursor: crosshair;
+    }
+
+    /* Maximised Live Screen */
+    #sbox.maximised {
+      position: fixed;
+      inset: 0;
+      z-index: 200;
+      margin: 0 !important;
+      border: none;
+      border-radius: 0;
+      background: #000;
+      display: flex !important;
+      align-items: center;
+      justify-content: center;
+    }
+    #sbox.maximised #sfeed {
+      width: 100vw;
+      height: 100vh;
+      max-height: 100vh;
+      object-fit: contain;
+    }
+    #maxExitBtn {
+      display: none;
+      position: fixed;
+      top: 14px;
+      right: 16px;
+      z-index: 210;
+      background: rgba(20, 20, 20, 0.85);
+      color: #fff;
+      border: 1px solid #444;
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    #sbox.maximised ~ #maxExitBtn,
+    body.screen-max #maxExitBtn {
+      display: block;
+    }
+
+    .live-key-box {
+      background: #142219;
+      border: 1px solid #264d34;
+      border-radius: 10px;
+      padding: 10px;
+      margin-bottom: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .live-key-box.off {
+      background: #222;
+      border-color: #3a3a3a;
+    }
+
+    @media (max-width: 900px) {
+      body.desktop-mode #stdView.active {
+        grid-template-columns: 1fr;
+      }
+      body.desktop-mode #screenCard {
+        position: static;
+      }
+    }
   </style>
 </head>
 <body>
@@ -235,6 +366,7 @@
   <div class="wrap top">
     <h2>PocketPilot</h2>
     <div class="nav">
+      <button id="modeBtn" class="mode-btn" onclick="toggleDesktopMode()">🖥️ Desktop Control Mode</button>
       <button id="nav-std" class="active" onclick="sw('std')">Main</button>
       <button id="nav-air" onclick="sw('air')">🪄 Air</button>
       <button id="nav-game" onclick="sw('game')">🎮 Game</button>
@@ -249,19 +381,20 @@
     <span>🧠 RAM <b id="sr">--%</b></span>
   </div>
 
+  <button id="maxExitBtn" onclick="toggleMaximise(false)">✖ Exit Maximise (Esc)</button>
+
   <!-- Standard View -->
   <div id="stdView" class="panel active">
-    <div class="card">
-      <div class="title"><span>VOICE MACRO</span></div>
-      <button class="voice" id="vbtn" onclick="voice()">🎙️ Tap to Speak Command</button>
-    </div>
-
-    <div class="card">
+    <div class="card" id="screenCard">
       <div class="title">
-        <span>SCREEN &amp; TOUCHPAD</span>
+        <span><span class="mobile-only">SCREEN &amp; TOUCHPAD</span><span class="desktop-only-block">LIVE DESKTOP SCREEN</span></span>
         <div class="row" style="gap:4px">
-          <button class="mini" onclick="saveShot()">📸</button>
-          <button class="mini acc" id="sbtn" onclick="togScr()">👁️ Live Screen</button>
+          <label class="toggle" title="Toggle green remote cursor dot">
+            <input type="checkbox" id="cursorToggle" checked onchange="onCursorToggle()"> Cursor
+          </label>
+          <button class="mini" onclick="saveShot()" title="Download screenshot">📸</button>
+          <button class="mini acc" id="maxBtn" onclick="toggleMaximise()" title="Maximise live screen">⛶ Maximise</button>
+          <button class="mini acc mobile-only" id="sbtn" onclick="togScr()">👁️ Live Screen</button>
         </div>
       </div>
       <div class="row mb8">
@@ -272,96 +405,122 @@
           <option value="high">High</option>
         </select>
       </div>
-      <div id="sbox"><img id="sfeed" alt="Live PC screen" onclick="tapScr(event)"></div>
-      <div id="pad">1-finger move • tap click<br>2-finger scroll • 2-finger tap right-click</div>
-      <div class="g3 mb8">
-        <button onclick="ms('left_click')">Left</button>
-        <button onclick="ms('double_click')">Double</button>
-        <button onclick="ms('right_click')">Right</button>
+      <div id="sbox">
+        <img id="sfeed" alt="Live PC screen"
+             onclick="tapScr(event, 'left')"
+             ondblclick="tapScr(event, 'double')"
+             oncontextmenu="event.preventDefault(); tapScr(event, 'right')">
       </div>
-      <div class="row">
-        <span class="muted">Sens</span>
-        <input id="padSens" type="range" min="0.8" max="4.0" step="0.2" value="1.8">
-        <label class="toggle"><input type="checkbox" id="natScroll"> Natural</label>
+      <div class="hint desktop-only-block" style="margin-top:6px">
+        Left/Double/Right-click directly on the screen • Scroll wheel scrolls remote PC
       </div>
-    </div>
-
-    <div class="card">
-      <div class="title">
-        <span>WINDOWS</span>
-        <button class="mini" onclick="getWin()">🔄 Refresh</button>
-      </div>
-      <div class="row">
-        <select id="wsel"></select>
-        <button class="acc" onclick="focWin()">Focus</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="title">MEDIA, VOLUME &amp; BRIGHTNESS</div>
-      <div class="g3 mb6">
-        <button onclick="cmd('prev')">⏮</button>
-        <button class="acc" onclick="cmd('playpause')">⏯</button>
-        <button onclick="cmd('next')">⏭</button>
-      </div>
-      <div class="g3 mb8">
-        <button onclick="cmd('voldown')">🔉 -</button>
-        <button onclick="cmd('mute')">🔇</button>
-        <button onclick="cmd('volup')">🔊 +</button>
-      </div>
-      <div class="row mb6">
-        <span class="muted">🔆</span>
-        <input id="bslider" type="range" min="0" max="100" value="70" onchange="setBright(this.value)">
-        <span id="bval" class="muted" style="min-width:34px;text-align:right">--%</span>
-      </div>
-      <div class="g3">
-        <button onclick="cmd('brightdown')">🔅 -15</button>
-        <button onclick="cmd('brightup')">🔆 +15</button>
-        <button onclick="cmd('minimize')">🗕 Desk</button>
+      <div class="mobile-only">
+        <div id="pad">1-finger move • tap click<br>2-finger scroll • 2-finger tap right-click</div>
+        <div class="g3 mb8">
+          <button onclick="ms('left_click')">Left</button>
+          <button onclick="ms('double_click')">Double</button>
+          <button onclick="ms('right_click')">Right</button>
+        </div>
+        <div class="row">
+          <span class="muted">Sens</span>
+          <input id="padSens" type="range" min="0.8" max="4.0" step="0.2" value="1.8">
+          <label class="toggle"><input type="checkbox" id="natScroll"> Natural</label>
+        </div>
       </div>
     </div>
 
-    <div class="card">
-      <div class="title">
-        <span>TYPE &amp; KEYBOARD</span>
-        <label class="toggle"><input type="checkbox" id="sendEnter" checked> ↵ Enter</label>
+    <div class="desk-side" style="display:flex;flex-direction:column;gap:10px">
+      <div class="card">
+        <div class="title"><span>VOICE MACRO</span></div>
+        <button class="voice" id="vbtn" onclick="voice()">🎙️ Tap to Speak Command</button>
       </div>
-      <div class="row mb8">
-        <input type="text" id="tin" placeholder="Type text (Unicode supported)..." onkeydown="if(event.key==='Enter')txt()">
-        <button class="acc" onclick="txt()">Send</button>
-      </div>
-      <div class="g4 mb6">
-        <button class="mini" onclick="pressKey('esc')">Esc</button>
-        <button class="mini" onclick="pressKey('tab')">Tab</button>
-        <button class="mini" onclick="pressKey('backspace')">⌫</button>
-        <button class="mini" onclick="pressKey('enter')">↵</button>
-      </div>
-      <div class="g4 mb6">
-        <button class="mini" onclick="pressKey('left')">←</button>
-        <button class="mini" onclick="pressKey('up')">↑</button>
-        <button class="mini" onclick="pressKey('down')">↓</button>
-        <button class="mini" onclick="pressKey('right')">→</button>
-      </div>
-      <div class="g3">
-        <button class="mini" onclick="shortcut('copy')">Copy</button>
-        <button class="mini" onclick="shortcut('paste')">Paste</button>
-        <button class="mini" onclick="shortcut('undo')">Undo</button>
-        <button class="mini" onclick="shortcut('alt_tab')">Alt+Tab</button>
-        <button class="mini" onclick="shortcut('close_tab')">Close Tab</button>
-        <button class="mini" onclick="shortcut('task_mgr')">Task Mgr</button>
-      </div>
-    </div>
 
-    <div class="card">
-      <div class="title">POWER</div>
-      <div class="g2 mb6">
-        <button onclick="confirmAction('Lock PC?','This locks your workstation immediately.', () => cmd('lock'))">🔒 Lock</button>
-        <button onclick="confirmAction('Sleep PC?','This puts your PC to sleep.', () => cmd('sleep'))">🌙 Sleep</button>
+      <div class="card">
+        <div class="title">
+          <span>WINDOWS</span>
+          <button class="mini" onclick="getWin()">🔄 Refresh</button>
+        </div>
+        <div class="row">
+          <select id="wsel"></select>
+          <button class="acc" onclick="focWin()">Focus</button>
+        </div>
       </div>
-      <div class="g3">
-        <button class="dng" onclick="confirmAction('Shutdown in 15m?','Your PC will turn off in 15 minutes.', () => scheduleShutdown(15))">⏱ Off 15m</button>
-        <button class="dng" onclick="confirmAction('Shutdown in 60m?','Your PC will turn off in 1 hour.', () => scheduleShutdown(60))">⏱ Off 1h</button>
-        <button onclick="cmd('cancel_shutdown')">✖ Cancel</button>
+
+      <div class="card">
+        <div class="title">MEDIA, VOLUME &amp; BRIGHTNESS</div>
+        <div class="g3 mb6">
+          <button onclick="cmd('prev')">⏮</button>
+          <button class="acc" onclick="cmd('playpause')">⏯</button>
+          <button onclick="cmd('next')">⏭</button>
+        </div>
+        <div class="g3 mb8">
+          <button onclick="cmd('voldown')">🔉 -</button>
+          <button onclick="cmd('mute')">🔇</button>
+          <button onclick="cmd('volup')">🔊 +</button>
+        </div>
+        <div class="row mb6">
+          <span class="muted">🔆</span>
+          <input id="bslider" type="range" min="0" max="100" value="70" onchange="setBright(this.value)">
+          <span id="bval" class="muted" style="min-width:34px;text-align:right">--%</span>
+        </div>
+        <div class="g3">
+          <button onclick="cmd('brightdown')">🔅 -15</button>
+          <button onclick="cmd('brightup')">🔆 +15</button>
+          <button onclick="cmd('minimize')">🗕 Desk</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="title">
+          <span><span class="mobile-only">TYPE &amp; KEYBOARD</span><span class="desktop-only-block">LIVE KEYBOARD &amp; SHORTCUTS</span></span>
+          <label class="toggle mobile-only"><input type="checkbox" id="sendEnter" checked> ↵ Enter</label>
+        </div>
+        <div class="mobile-only">
+          <div class="row mb8">
+            <input type="text" id="tin" placeholder="Type text (Unicode supported)..." onkeydown="if(event.key==='Enter')txt()">
+            <button class="acc" onclick="txt()">Send</button>
+          </div>
+        </div>
+        <div id="liveKeyBox" class="live-key-box desktop-only-block">
+          <div class="row" style="justify-content:space-between">
+            <span style="font-size:12px;font-weight:700" id="liveKeyState">⌨️ Direct Typing: ON</span>
+            <button class="mini acc" id="liveKeyBtn" onclick="toggleLiveTyping()">Turn Off</button>
+          </div>
+          <span class="hint" style="margin:0">Keystrokes go straight to the controlled PC (paused when typing in a box on this page).</span>
+        </div>
+        <div class="g4 mb6">
+          <button class="mini" onclick="pressKey('esc')">Esc</button>
+          <button class="mini" onclick="pressKey('tab')">Tab</button>
+          <button class="mini" onclick="pressKey('backspace')">⌫</button>
+          <button class="mini" onclick="pressKey('enter')">↵</button>
+        </div>
+        <div class="g4 mb6">
+          <button class="mini" onclick="pressKey('left')">←</button>
+          <button class="mini" onclick="pressKey('up')">↑</button>
+          <button class="mini" onclick="pressKey('down')">↓</button>
+          <button class="mini" onclick="pressKey('right')">→</button>
+        </div>
+        <div class="g3">
+          <button class="mini" onclick="shortcut('copy')">Copy</button>
+          <button class="mini" onclick="shortcut('paste')">Paste</button>
+          <button class="mini" onclick="shortcut('undo')">Undo</button>
+          <button class="mini" onclick="shortcut('alt_tab')">Alt+Tab</button>
+          <button class="mini" onclick="shortcut('close_tab')">Close Tab</button>
+          <button class="mini" onclick="shortcut('task_mgr')">Task Mgr</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="title">POWER</div>
+        <div class="g2 mb6">
+          <button onclick="confirmAction('Lock PC?','This locks your workstation immediately.', () => cmd('lock'))">🔒 Lock</button>
+          <button onclick="confirmAction('Sleep PC?','This puts your PC to sleep.', () => cmd('sleep'))">🌙 Sleep</button>
+        </div>
+        <div class="g3">
+          <button class="dng" onclick="confirmAction('Shutdown in 15m?','Your PC will turn off in 15 minutes.', () => scheduleShutdown(15))">⏱ Off 15m</button>
+          <button class="dng" onclick="confirmAction('Shutdown in 60m?','Your PC will turn off in 1 hour.', () => scheduleShutdown(60))">⏱ Off 1h</button>
+          <button onclick="cmd('cancel_shutdown')">✖ Cancel</button>
+        </div>
       </div>
     </div>
   </div>
@@ -549,7 +708,8 @@
       authenticated = false;
       document.getElementById('pinOverlay').classList.add('show');
       document.getElementById('pinErr').innerText = msg;
-      stopScreen();
+      toggleMaximise(false);
+      stopScreen(true);
       if (ws) {
         try { ws.close(); } catch (e) {}
       }
@@ -617,6 +777,11 @@
       if (location.search.includes('token=')) {
         history.replaceState({}, document.title, location.pathname);
       }
+      if (desktopMode) {
+        document.getElementById('cursorToggle').checked = false;
+        document.getElementById('qsel').value = 'high';
+      }
+      applyDesktopModeUI();
       conn();
       loadMonitors();
       getWin();
@@ -652,14 +817,84 @@
       return false;
     }
 
+    let desktopMode = localStorage.getItem('pp_desktop_mode') === '1';
+    let liveTypingOn = true;
+    let screenMaximised = false;
+
+    function applyDesktopModeUI() {
+      document.body.classList.toggle('desktop-mode', desktopMode);
+      const mb = document.getElementById('modeBtn');
+      if (desktopMode) {
+        mb.classList.add('active');
+        mb.innerText = '📱 Mobile Mode';
+        if (view === 'air' || view === 'game') sw('std');
+        if (authenticated && view === 'std') startScreen();
+      } else {
+        mb.classList.remove('active');
+        mb.innerText = '🖥️ Desktop Control Mode';
+        toggleMaximise(false);
+      }
+      updateLiveTypingUI();
+    }
+
+    function toggleDesktopMode() {
+      desktopMode = !desktopMode;
+      localStorage.setItem('pp_desktop_mode', desktopMode ? '1' : '0');
+      if (desktopMode) {
+        document.getElementById('cursorToggle').checked = false;
+        document.getElementById('qsel').value = 'high';
+      } else {
+        document.getElementById('cursorToggle').checked = true;
+      }
+      applyDesktopModeUI();
+      setStatus(desktopMode ? 'Desktop Control Mode active' : 'Mobile Mode active');
+    }
+
+    function toggleMaximise(force) {
+      const next = typeof force === 'boolean' ? force : !screenMaximised;
+      screenMaximised = next;
+      const box = document.getElementById('sbox');
+      const mb = document.getElementById('maxBtn');
+      box.classList.toggle('maximised', next);
+      document.body.classList.toggle('screen-max', next);
+      if (mb) mb.innerText = next ? '🗗 Restore' : '⛶ Maximise';
+      if (next && !scrOn && authenticated) startScreen();
+    }
+
+    function onCursorToggle() {
+      if (scrOn) startScreen();
+    }
+
+    function updateLiveTypingUI() {
+      const box = document.getElementById('liveKeyBox');
+      const stEl = document.getElementById('liveKeyState');
+      const btn = document.getElementById('liveKeyBtn');
+      if (!box || !stEl || !btn) return;
+      box.classList.toggle('off', !liveTypingOn);
+      stEl.innerText = liveTypingOn ? '⌨️ Direct Typing: ON' : '⌨️ Direct Typing: OFF';
+      btn.innerText = liveTypingOn ? 'Turn Off' : 'Turn On';
+      btn.classList.toggle('acc', liveTypingOn);
+    }
+
+    function toggleLiveTyping() {
+      liveTypingOn = !liveTypingOn;
+      updateLiveTypingUI();
+      setStatus(liveTypingOn ? 'Direct typing enabled' : 'Direct typing paused');
+    }
+
     function sw(t) {
+      if (desktopMode && (t === 'air' || t === 'game')) t = 'std';
       view = t;
       ['std', 'air', 'game', 'tools'].forEach(k => {
         document.getElementById(k + 'View').classList.toggle('active', k === t);
         document.getElementById('nav-' + k).classList.toggle('active', k === t);
       });
-      // Stop MJPEG stream when leaving standard view to save CPU/Wi-Fi
-      if (t !== 'std' && scrOn) stopScreen();
+      if (t !== 'std') {
+        toggleMaximise(false);
+        if (!desktopMode && scrOn) stopScreen();
+      } else if (desktopMode && authenticated && !scrOn) {
+        startScreen();
+      }
       // Reset steering when leaving gamepad
       if (t !== 'game' && gyroOn) {
         wsSend({ type: 'pad_steer', value: 0 });
@@ -698,23 +933,29 @@
       const btn = document.getElementById('sbtn');
       const mon = document.getElementById('msel').value || 1;
       const q = document.getElementById('qsel').value || 'med';
+      const cur = document.getElementById('cursorToggle').checked ? 1 : 0;
       b.style.display = 'block';
-      i.src = `/video_feed?monitor=${encodeURIComponent(mon)}&quality=${encodeURIComponent(q)}&t=${Date.now()}`;
-      btn.innerText = '⏹ Stop Screen';
-      btn.classList.remove('acc');
-      btn.classList.add('dng');
+      i.src = `/video_feed?monitor=${encodeURIComponent(mon)}&quality=${encodeURIComponent(q)}&cursor=${cur}&t=${Date.now()}`;
+      if (btn) {
+        btn.innerText = '⏹ Stop Screen';
+        btn.classList.remove('acc');
+        btn.classList.add('dng');
+      }
     }
 
-    function stopScreen() {
+    function stopScreen(force = false) {
+      if (!force && desktopMode && authenticated && view === 'std') return;
       scrOn = false;
       const b = document.getElementById('sbox');
       const i = document.getElementById('sfeed');
       const btn = document.getElementById('sbtn');
       i.src = '';
       b.style.display = 'none';
-      btn.innerText = '👁️ Live Screen';
-      btn.classList.remove('dng');
-      btn.classList.add('acc');
+      if (btn) {
+        btn.innerText = '👁️ Live Screen';
+        btn.classList.remove('dng');
+        btn.classList.add('acc');
+      }
     }
 
     function togScr() {
@@ -722,8 +963,8 @@
       else startScreen();
     }
 
-    function onMonitorChange() { if (scrOn) startScreen(); }
-    function onQualityChange() { if (scrOn) startScreen(); }
+    function onMonitorChange() { if (scrOn || desktopMode) startScreen(); }
+    function onQualityChange() { if (scrOn || desktopMode) startScreen(); }
 
     function saveShot() {
       const mon = document.getElementById('msel').value || 1;
@@ -731,7 +972,7 @@
       setStatus('Downloading screenshot...');
     }
 
-    function tapScr(e) {
+    function tapScr(e, button = 'left') {
       const r = e.target.getBoundingClientRect();
       if (!r.width || !r.height) return;
       const mon = parseInt(document.getElementById('msel').value || '1', 10);
@@ -739,10 +980,75 @@
       wsSend({
         type: 'tap_screen',
         monitor: mon,
+        button,
         rx: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
         ry: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))
       });
     }
+
+    // Remote scroll when using mouse wheel/trackpad over the live screen
+    document.getElementById('sfeed').addEventListener('wheel', e => {
+      if (!desktopMode || !scrOn) return;
+      e.preventDefault();
+      const dy = Math.round(-e.deltaY * 1.5);
+      if (dy !== 0) wsSend({ type: 'scroll', dy });
+    }, { passive: false });
+
+    // Direct live keyboard forwarding in Desktop Control Mode
+    const KEY_MAP = {
+      Enter: 'enter',
+      Backspace: 'backspace',
+      Tab: 'tab',
+      Escape: 'esc',
+      ' ': 'space',
+      ArrowUp: 'up',
+      ArrowDown: 'down',
+      ArrowLeft: 'left',
+      ArrowRight: 'right',
+      Delete: 'delete',
+      Home: 'home',
+      End: 'end',
+      PageUp: 'pageup',
+      PageDown: 'pagedown',
+    };
+
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && screenMaximised) {
+        e.preventDefault();
+        toggleMaximise(false);
+        return;
+      }
+      if (!desktopMode || !liveTypingOn || !authenticated) return;
+      if (document.getElementById('pinOverlay').classList.contains('show')) return;
+      if (document.getElementById('confirmOverlay').classList.contains('show')) return;
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      const mods = [];
+      if (e.ctrlKey) mods.push('ctrl');
+      if (e.altKey) mods.push('alt');
+      if (e.metaKey) mods.push('command');
+      if (e.shiftKey && (mods.length > 0 || KEY_MAP[e.key])) mods.push('shift');
+
+      if (mods.length > 0) {
+        const key = KEY_MAP[e.key] || (e.key.length === 1 ? e.key.toLowerCase() : '');
+        if (!key) return;
+        e.preventDefault();
+        wsSend({ type: 'key_press', key, mods });
+        return;
+      }
+
+      if (KEY_MAP[e.key]) {
+        e.preventDefault();
+        wsSend({ type: 'key_press', key: KEY_MAP[e.key], mods: [] });
+        return;
+      }
+
+      if (e.key.length === 1) {
+        e.preventDefault();
+        wsSend({ type: 'type_char', text: e.key });
+      }
+    });
 
     async function fetchStats() {
       try {

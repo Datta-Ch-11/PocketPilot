@@ -362,7 +362,7 @@ def list_monitors():
         return {"monitors": mons}
 
 
-def gen_frames(monitor_id: int = 1, quality_key: str = "med"):
+def gen_frames(monitor_id: int = 1, quality_key: str = "med", show_cursor: bool = True):
     preset = QUALITY_PRESETS.get(quality_key, QUALITY_PRESETS["med"])
     max_size = (preset["width"], preset["height"])
     jpg_quality = preset["quality"]
@@ -379,7 +379,7 @@ def gen_frames(monitor_id: int = 1, quality_key: str = "med"):
                 img = Image.frombytes("RGB", raw.size, raw.rgb)
                 img.thumbnail(max_size)
 
-                if pyautogui is not None:
+                if show_cursor and pyautogui is not None:
                     mx, my = pyautogui.position()
                     if (
                         mon["left"] <= mx < mon["left"] + raw.width
@@ -413,11 +413,12 @@ def gen_frames(monitor_id: int = 1, quality_key: str = "med"):
 def video_feed(
     monitor: int = Query(default=1, ge=0),
     quality: str = Query(default="med"),
+    cursor: int = Query(default=1, ge=0, le=1),
 ):
     if mss is None:
         raise HTTPException(status_code=503, detail="Screen capture unavailable")
     return StreamingResponse(
-        gen_frames(monitor_id=monitor, quality_key=quality),
+        gen_frames(monitor_id=monitor, quality_key=quality, show_cursor=bool(cursor)),
         media_type="multipart/x-mixed-replace; boundary=frame",
     )
 
@@ -645,6 +646,7 @@ async def ws_end(ws: WebSocket):
                 rx = max(0.0, min(1.0, float(d.get("rx", 0))))
                 ry = max(0.0, min(1.0, float(d.get("ry", 0))))
                 monitor_id = int(d.get("monitor", 1))
+                btn = str(d.get("button", "left")).lower()
                 if mss is not None:
                     with mss.mss() as sct:
                         mon, _ = _get_monitor(sct, monitor_id)
@@ -654,7 +656,44 @@ async def ws_end(ws: WebSocket):
                     sw, sh = pyautogui.size()
                     x = int(rx * sw)
                     y = int(ry * sh)
-                pyautogui.click(x, y)
+                if btn == "right":
+                    pyautogui.rightClick(x, y)
+                elif btn == "double":
+                    pyautogui.doubleClick(x, y)
+                else:
+                    pyautogui.click(x, y)
+            elif t == "move_screen" and pyautogui is not None:
+                rx = max(0.0, min(1.0, float(d.get("rx", 0))))
+                ry = max(0.0, min(1.0, float(d.get("ry", 0))))
+                monitor_id = int(d.get("monitor", 1))
+                if mss is not None:
+                    with mss.mss() as sct:
+                        mon, _ = _get_monitor(sct, monitor_id)
+                        x = int(mon["left"] + rx * mon["width"])
+                        y = int(mon["top"] + ry * mon["height"])
+                else:
+                    sw, sh = pyautogui.size()
+                    x = int(rx * sw)
+                    y = int(ry * sh)
+                pyautogui.moveTo(x, y)
+            elif t == "type_char" and pyautogui is not None:
+                ch = str(d.get("text", ""))
+                if ch:
+                    _type_text(ch, press_enter=False)
+            elif t == "key_press" and pyautogui is not None:
+                k = str(d.get("key", "")).lower().strip()
+                mods = d.get("mods") or []
+                allowed_mods = {"ctrl", "alt", "shift", "command", "win"}
+                safe_mods = [str(m).lower() for m in mods if str(m).lower() in allowed_mods]
+                if safe_mods and k and (k in ALLOWED_KEYS or (len(k) == 1 and k.isprintable())):
+                    # Map Mac Command shortcut intent to Windows Ctrl when targeting Windows
+                    mapped_mods = [
+                        "ctrl" if (m == "command" and not IS_MAC) else m
+                        for m in safe_mods
+                    ]
+                    pyautogui.hotkey(*mapped_mods, k)
+                elif k in ALLOWED_KEYS:
+                    pyautogui.press(k)
             elif t == "pad_btn" and GAMEPAD_OK and gamepad is not None:
                 b = d.get("button")
                 s = float(d.get("state", 0))

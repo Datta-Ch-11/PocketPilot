@@ -90,9 +90,10 @@ AUTH_REQUIRED = os.environ.get("POCKETPILOT_NO_AUTH", "0") != "1"
 AUTH_TOKEN = os.environ.get("POCKETPILOT_PIN", "").strip() or f"{secrets.randbelow(900000) + 100000}"
 
 QUALITY_PRESETS = {
-    "low": {"width": 480, "height": 270, "quality": 35, "delay": 0.25},
-    "med": {"width": 640, "height": 360, "quality": 50, "delay": 0.15},
-    "high": {"width": 960, "height": 540, "quality": 70, "delay": 0.10},
+    "low": {"width": 960, "height": 540, "quality": 50, "fps": 15},
+    "med": {"width": 1280, "height": 720, "quality": 68, "fps": 25},
+    "high": {"width": 1920, "height": 1080, "quality": 78, "fps": 30},
+    "ultra": {"width": 2560, "height": 1440, "quality": 85, "fps": 60},
 }
 
 app = FastAPI(title="PocketPilot")
@@ -364,9 +365,10 @@ def list_monitors():
 
 def gen_frames(monitor_id: int = 1, quality_key: str = "med", show_cursor: bool = True):
     preset = QUALITY_PRESETS.get(quality_key, QUALITY_PRESETS["med"])
-    max_size = (preset["width"], preset["height"])
+    max_w, max_h = preset["width"], preset["height"]
     jpg_quality = preset["quality"]
-    delay = preset["delay"]
+    frame_interval = 1.0 / max(1, preset["fps"])
+    resample = getattr(Image, "Resampling", Image).BILINEAR
 
     if mss is None:
         return
@@ -375,9 +377,12 @@ def gen_frames(monitor_id: int = 1, quality_key: str = "med", show_cursor: bool 
         mon, _ = _get_monitor(sct, monitor_id)
         try:
             while True:
+                t0 = time.perf_counter()
                 raw = sct.grab(mon)
-                img = Image.frombytes("RGB", raw.size, raw.rgb)
-                img.thumbnail(max_size)
+                # Direct BGRX buffer avoids Python-side BGRA->RGB conversion overhead
+                img = Image.frombuffer("RGB", raw.size, raw.bgra, "raw", "BGRX", 0, 1)
+                if raw.width > max_w or raw.height > max_h:
+                    img.thumbnail((max_w, max_h), resample=resample)
 
                 if show_cursor and pyautogui is not None:
                     mx, my = pyautogui.position()
@@ -398,13 +403,16 @@ def gen_frames(monitor_id: int = 1, quality_key: str = "med", show_cursor: bool 
                         )
 
                 buf = io.BytesIO()
-                img.save(buf, format="JPEG", quality=jpg_quality)
+                img.save(buf, format="JPEG", quality=jpg_quality, subsampling=2, optimize=False)
                 yield (
                     b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
                     + buf.getvalue()
                     + b"\r\n"
                 )
-                time.sleep(delay)
+                elapsed = time.perf_counter() - t0
+                sleep_time = frame_interval - elapsed
+                if sleep_time > 0:
+                    time.sleep(sleep_time)
         except (GeneratorExit, BrokenPipeError, ConnectionResetError):
             return
 
@@ -420,6 +428,11 @@ def video_feed(
     return StreamingResponse(
         gen_frames(monitor_id=monitor, quality_key=quality, show_cursor=bool(cursor)),
         media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
@@ -630,8 +643,25 @@ async def ws_end(ws: WebSocket):
                     pyautogui.moveRel(dx, dy)
             elif t == "scroll" and pyautogui is not None:
                 dy = int(round(float(d.get("dy", 0))))
+                dx = int(round(float(d.get("dx", 0))))
+                if "rx" in d and "ry" in d:
+                    rx = max(0.0, min(1.0, float(d["rx"])))
+                    ry = max(0.0, min(1.0, float(d["ry"])))
+                    monitor_id = int(d.get("monitor", 1))
+                    if mss is not None:
+                        with mss.mss() as sct:
+                            mon, _ = _get_monitor(sct, monitor_id)
+                            x = int(mon["left"] + rx * mon["width"])
+                            y = int(mon["top"] + ry * mon["height"])
+                    else:
+                        sw, sh = pyautogui.size()
+                        x = int(rx * sw)
+                        y = int(ry * sh)
+                    pyautogui.moveTo(x, y)
                 if dy:
                     pyautogui.scroll(dy)
+                if dx and hasattr(pyautogui, "hscroll"):
+                    pyautogui.hscroll(dx)
             elif t == "left_click" and pyautogui is not None:
                 pyautogui.click()
             elif t == "double_click" and pyautogui is not None:

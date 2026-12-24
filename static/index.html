@@ -399,10 +399,11 @@
       </div>
       <div class="row mb8">
         <select id="msel" onchange="onMonitorChange()"></select>
-        <select id="qsel" style="max-width:110px" onchange="onQualityChange()">
-          <option value="low">Low</option>
-          <option value="med" selected>Med</option>
-          <option value="high">High</option>
+        <select id="qsel" style="max-width:175px" onchange="onQualityChange()">
+          <option value="low">Low (540p • 15fps)</option>
+          <option value="med" selected>Med (720p • 25fps)</option>
+          <option value="high">High (1080p • 30fps)</option>
+          <option value="ultra">Ultra (1440p • 60fps)</option>
         </select>
       </div>
       <div id="sbox">
@@ -412,7 +413,10 @@
              oncontextmenu="event.preventDefault(); tapScr(event, 'right')">
       </div>
       <div class="hint desktop-only-block" style="margin-top:6px">
-        Left/Double/Right-click directly on the screen • Scroll wheel scrolls remote PC
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+          <span>Left/Double/Right-click on screen • Hover + scroll targets that window</span>
+          <label class="toggle"><input type="checkbox" id="deskNatScroll"> Natural Scroll</label>
+        </div>
       </div>
       <div class="mobile-only">
         <div id="pad">1-finger move • tap click<br>2-finger scroll • 2-finger tap right-click</div>
@@ -986,12 +990,47 @@
       });
     }
 
-    // Remote scroll when using mouse wheel/trackpad over the live screen
+    // Smooth accumulated remote scroll (handles MacBook trackpad inertia & Windows wheel units)
+    let scrollAccY = 0;
+    let scrollAccX = 0;
+    let scrollLastRx = 0.5;
+    let scrollLastRy = 0.5;
+    let scrollTimer = null;
+
+    function flushScroll() {
+      scrollTimer = null;
+      const nat = document.getElementById('deskNatScroll')?.checked ? 1 : -1;
+      // Scale pixel deltas so gentle trackpad swipes still register clearly on Windows/macOS
+      const dy = Math.round(scrollAccY * 3.0 * nat);
+      const dx = Math.round(scrollAccX * 2.5 * (-nat));
+      scrollAccY = 0;
+      scrollAccX = 0;
+      if (dy === 0 && dx === 0) return;
+      const mon = parseInt(document.getElementById('msel').value || '1', 10);
+      wsSend({
+        type: 'scroll',
+        dy,
+        dx,
+        rx: scrollLastRx,
+        ry: scrollLastRy,
+        monitor: mon
+      });
+    }
+
     document.getElementById('sfeed').addEventListener('wheel', e => {
       if (!desktopMode || !scrOn) return;
       e.preventDefault();
-      const dy = Math.round(-e.deltaY * 1.5);
-      if (dy !== 0) wsSend({ type: 'scroll', dy });
+      const mult = e.deltaMode === 1 ? 32 : (e.deltaMode === 2 ? 400 : 1);
+      scrollAccY += e.deltaY * mult;
+      scrollAccX += e.deltaX * mult;
+      const r = e.target.getBoundingClientRect();
+      if (r.width && r.height) {
+        scrollLastRx = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+        scrollLastRy = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+      }
+      if (!scrollTimer) {
+        scrollTimer = setTimeout(flushScroll, 30);
+      }
     }, { passive: false });
 
     // Direct live keyboard forwarding in Desktop Control Mode

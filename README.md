@@ -1,23 +1,28 @@
 # PocketPilot
 
-PocketPilot is a lightweight, self-hosted FastAPI application that turns any smartphone or tablet browser on your local Wi-Fi network into a wireless controller for your Windows PC—with zero app installation on your phone. Scan the QR code printed in your terminal to connect and authenticate automatically.
+PocketPilot is a lightweight, self-hosted FastAPI application that turns any phone, tablet, PC, or Mac browser on your local Wi-Fi network into a wireless controller for a **Windows**, **macOS**, or **Linux** machine—with zero app installation on the controlling device. Scan the QR code (or open the URL) printed in the host terminal to connect and authenticate automatically.
 
 ## Features
 
 - **PIN Authentication & QR Auto-Login**: Generates a random 6-digit PIN on startup (embedded in the QR code URL). All API, screen-stream, and WebSocket endpoints require authentication via session cookie, query token, or `X-PocketPilot-Token` header.
-- **Live Screen Viewer & Screenshot**: Multi-monitor selector, quality presets (`Low`, `Med`, `High`), aligned cursor dot, tap-to-click mapped to the selected display, one-tap PNG screenshot download, and automatic stream stop when switching views.
-- **Upgraded Touchpad**: 1-finger move, tap left-click, 2-finger scroll (no jump on finger release), 2-finger tap right-click, Double-Click button, sensitivity slider, and Natural Scroll toggle.
-- **Air Mouse & Presentation Controls**: Single managed `deviceorientation` listener, wrap-around angle handling, deadzone + low-pass smoothing, sensitivity slider, Recenter button, and slide keys (`F5`, `Esc`, prev/next).
-- **Virtual Gamepad**: Pointer-safe buttons (`A`, `B`, `X`, `Y`, `DPAD`, `LB`, `RB`, `LT`, `RT`, `BACK`, `START`), haptic feedback, tilt-to-steer with `Zero Center` calibration and max-angle slider, plus automatic reset on disconnect or error (requires `vgamepad` + ViGEmBus driver on Windows).
+- **Desktop Control Mode**: Toggle right from the top bar to switch into a wide 2-column desktop layout tailored for PC/Mac browsers (remembers your preference):
+  - **Always-on Live Screen** with a **Maximise** button (press `Esc` to exit), left/double/right-click directly on the screen, and **Cursor** dot toggle (`?cursor=0|1`).
+  - **Direct Live Typing** (with On/Off toggle) replaces the line-by-line mobile input box; automatically maps Mac `Cmd` shortcuts to Windows `Ctrl` when controlling a Windows PC.
+  - **Smooth Trackpad Scrolling**: Accumulated, `deltaMode`-normalized vertical and horizontal scrolling with hover-to-target and a **Natural Scroll** toggle.
+  - Hides mobile-only **Air Mouse**, **Gamepad**, and touchpad controls while keeping their code intact for Mobile Mode.
+- **Live Screen Viewer & Screenshot**: Multi-monitor selector, optimized high-FPS MJPEG presets (`Low 540p • 15fps`, `Med 720p • 25fps`, `High 1080p • 30fps`, `Ultra 1440p • 60fps`), aligned cursor dot, tap-to-click mapped to the selected display, and one-tap PNG screenshot download.
+- **Upgraded Mobile Touchpad**: 1-finger move, tap left-click, 2-finger scroll (no jump on finger release), 2-finger tap right-click, Double-Click button, sensitivity slider, and Natural Scroll toggle.
+- **Air Mouse & Presentation Controls**: Single managed `deviceorientation` listener, wrap-around angle handling, deadzone + low-pass smoothing, sensitivity slider, Recenter button, live sensor readout/warning, and slide keys (`F5`, `Esc`, prev/next).
+- **Virtual Gamepad**: Pointer-safe buttons (`A`, `B`, `X`, `Y`, `DPAD`, `LB`, `RB`, `LT`, `RT`, `BACK`, `START`), haptic feedback, tilt-to-steer with `Zero Center` calibration, live sensor readout, max-angle slider, unavailable-driver warning banner, and automatic reset on disconnect or error (requires `vgamepad` + ViGEmBus driver on Windows).
 - **Keyboard, Unicode Typing & Shortcut Deck**: Enter-key submit, optional `↵ Enter` toggle, Unicode fallback via clipboard paste (`pyperclip`), arrow/navigation keys (`Esc`, `Tab`, `⌫`, `↵`), and one-tap shortcuts (`Copy`, `Paste`, `Undo`, `Alt+Tab`, `Close Tab`, `Task Mgr`).
 - **Voice Macros**: Browser Web Speech API commands for media, volume, brightness, scroll, keys, shortcuts, lock, desktop, and case-preserving `type`/`search`.
 - **Media, Volume & Brightness**: Playback/volume buttons plus a live brightness slider and `±15` buttons.
 - **Window Switcher**: Lists open windows with deduplicated titles and exact-match-first focusing.
 - **Tools Tab**:
-  - Two-way **Clipboard Sync** between phone and PC (`pyperclip`).
-  - **File Dropzone** (up to 50 MB) saving uploads to `~/Downloads/PocketPilot/`.
+  - Two-way **Clipboard Sync** between devices (`pyperclip`).
+  - **File Dropzone** (up to 50 MB) saving uploads to `~/Downloads/PocketPilot/`, printing the full path, and offering an **Open Folder** button.
   - **Screen Wake Lock** toggle and **Lock Session** button.
-- **Safe Power Controls**: Confirmation modal before `Lock`, `Sleep`, `Off 15m`, and `Off 1h` (Windows), plus `Cancel`.
+- **Safe Power Controls**: Cross-platform `Lock`, `Sleep`, `Off 15m`, `Off 1h`, and `Cancel` with confirmation dialogs.
 
 ## Installation & Usage
 

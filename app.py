@@ -7,9 +7,10 @@ import secrets
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional, Tuple
 
 from fastapi import (
     Cookie,
@@ -27,6 +28,16 @@ from fastapi import (
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageDraw
 from pydantic import BaseModel, Field
+
+try:
+    import cv2
+    import numpy as np
+
+    CV2_OK = True
+except Exception:
+    cv2 = None
+    np = None
+    CV2_OK = False
 
 try:
     import mss
@@ -81,6 +92,7 @@ BASE_DIR = Path(sys._MEIPASS) if IS_FROZEN else Path(__file__).resolve().parent 
 STATIC_INDEX = BASE_DIR / "static" / "index.html"
 UPLOAD_DIR = Path.home() / "Downloads" / "PocketPilot"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
+MAX_CLIENTS = max(1, int(os.environ.get("POCKETPILOT_MAX_CLIENTS", "3")))
 COOKIE_NAME = "pp_token"
 IS_WINDOWS = platform.system() == "Windows"
 IS_MAC = platform.system() == "Darwin"
@@ -91,9 +103,9 @@ AUTH_TOKEN = os.environ.get("POCKETPILOT_PIN", "").strip() or f"{secrets.randbel
 
 QUALITY_PRESETS = {
     "low": {"width": 960, "height": 540, "quality": 50, "fps": 15},
-    "med": {"width": 1280, "height": 720, "quality": 68, "fps": 25},
-    "high": {"width": 1920, "height": 1080, "quality": 78, "fps": 30},
-    "ultra": {"width": 2560, "height": 1440, "quality": 85, "fps": 60},
+    "med": {"width": 1280, "height": 720, "quality": 65, "fps": 25},
+    "high": {"width": 1920, "height": 1080, "quality": 74, "fps": 35},
+    "ultra": {"width": 2560, "height": 1440, "quality": 72, "fps": 60},
 }
 
 app = FastAPI(title="PocketPilot")
@@ -363,58 +375,260 @@ def list_monitors():
         return {"monitors": mons}
 
 
-def gen_frames(monitor_id: int = 1, quality_key: str = "med", show_cursor: bool = True):
-    preset = QUALITY_PRESETS.get(quality_key, QUALITY_PRESETS["med"])
-    max_w, max_h = preset["width"], preset["height"]
-    jpg_quality = preset["quality"]
-    frame_interval = 1.0 / max(1, preset["fps"])
-    resample = getattr(Image, "Resampling", Image).BILINEAR
+# ---------------------------------------------------------------------------
+# Connected Client Registry (max 3 simultaneous devices)
+# ---------------------------------------------------------------------------
+_clients_lock = threading.Lock()
+_active_clients: Dict[str, Dict[str, object]] = {}
 
+
+def _parse_device_label(user_agent: str) -> str:
+    ua = (user_agent or "").lower()
+    if "iphone" in ua:
+        os_lbl = "iPhone"
+    elif "ipad" in ua:
+        os_lbl = "iPad"
+    elif "android" in ua:
+        os_lbl = "Android"
+    elif "mac os" in ua or "macintosh" in ua:
+        os_lbl = "Mac"
+    elif "windows" in ua:
+        os_lbl = "Windows"
+    elif "linux" in ua:
+        os_lbl = "Linux"
+    else:
+        os_lbl = "Device"
+
+    if "edg/" in ua:
+        br = "Edge"
+    elif "chrome/" in ua or "crios/" in ua:
+        br = "Chrome"
+    elif "firefox/" in ua or "fxios/" in ua:
+        br = "Firefox"
+    elif "safari/" in ua:
+        br = "Safari"
+    else:
+        br = "Browser"
+    return f"{os_lbl} ({br})"
+
+
+def _list_clients_snapshot():
+    with _clients_lock:
+        items = []
+        for cid, info in _active_clients.items():
+            items.append(
+                {
+                    "id": cid,
+                    "ip": info["ip"],
+                    "device": info["device"],
+                    "connected_at": info["connected_at"],
+                }
+            )
+        return items
+
+
+@app.get("/api/clients", dependencies=[Depends(require_auth)])
+def get_clients():
+    items = _list_clients_snapshot()
+    return {"count": len(items), "max": MAX_CLIENTS, "clients": items}
+
+
+@app.post("/api/clients/{client_id}/disconnect", dependencies=[Depends(require_auth)])
+async def disconnect_client(client_id: str):
+    with _clients_lock:
+        info = _active_clients.get(client_id)
+    if not info:
+        raise HTTPException(status_code=404, detail="Device not found")
+    ws_obj = info.get("ws")
+    if ws_obj is not None:
+        try:
+            await ws_obj.close(code=4004, reason="Disconnected by host/user")  # type: ignore[union-attr]
+        except Exception:
+            pass
+    return {"message": f"Disconnected {info['device']}"}
+
+
+# ---------------------------------------------------------------------------
+# Shared High-FPS Screen Broadcaster (1 capture/encode loop shared by all viewers)
+# ---------------------------------------------------------------------------
+class _StreamWorker:
+    def __init__(self, monitor_id: int, quality_key: str, show_cursor: bool):
+        self.monitor_id = monitor_id
+        self.quality_key = quality_key
+        self.show_cursor = show_cursor
+        self.cond = threading.Condition()
+        self.latest_frame: Optional[bytes] = None
+        self.frame_id = 0
+        self.viewers = 0
+        self.last_viewer_ts = time.monotonic()
+        self.fps = 0.0
+        self.running = True
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        preset = QUALITY_PRESETS.get(self.quality_key, QUALITY_PRESETS["med"])
+        max_w, max_h = preset["width"], preset["height"]
+        jpg_quality = preset["quality"]
+        frame_interval = 1.0 / max(1, preset["fps"])
+        resample = getattr(Image, "Resampling", Image).BILINEAR
+        buf = io.BytesIO()
+        cv_params = [int(cv2.IMWRITE_JPEG_QUALITY), jpg_quality] if CV2_OK and cv2 is not None else None
+
+        if mss is None:
+            return
+
+        fps_count = 0
+        fps_start = time.perf_counter()
+
+        try:
+            with mss.mss() as sct:
+                mon, _ = _get_monitor(sct, self.monitor_id)
+                while self.running:
+                    with self.cond:
+                        if self.viewers <= 0 and (time.monotonic() - self.last_viewer_ts) > 2.0:
+                            break
+
+                    t0 = time.perf_counter()
+                    raw = sct.grab(mon)
+
+                    if CV2_OK and cv2 is not None and np is not None and cv_params is not None:
+                        frame = np.frombuffer(raw.bgra, dtype=np.uint8).reshape((raw.height, raw.width, 4))
+                        bgr = frame[:, :, :3]
+                        if raw.width > max_w or raw.height > max_h:
+                            scale = min(max_w / raw.width, max_h / raw.height)
+                            new_w = max(1, int(raw.width * scale))
+                            new_h = max(1, int(raw.height * scale))
+                            bgr = cv2.resize(bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+                        else:
+                            new_w, new_h = raw.width, raw.height
+
+                        if self.show_cursor and pyautogui is not None:
+                            mx, my = pyautogui.position()
+                            if (
+                                mon["left"] <= mx < mon["left"] + raw.width
+                                and mon["top"] <= my < mon["top"] + raw.height
+                            ):
+                                cx = max(0, min(new_w - 1, int((mx - mon["left"]) * (new_w / raw.width))))
+                                cy = max(0, min(new_h - 1, int((my - mon["top"]) * (new_h / raw.height))))
+                                if not bgr.flags.writeable:
+                                    bgr = bgr.copy()
+                                # Calm muted sage cursor dot (BGR for OpenCV)
+                                cv2.circle(bgr, (cx, cy), 6, (127, 145, 111), -1)
+                                cv2.circle(bgr, (cx, cy), 6, (230, 231, 234), 2)
+
+                        ok, enc = cv2.imencode(".jpg", bgr, cv_params)
+                        if not ok:
+                            continue
+                        payload = enc.tobytes()
+                    else:
+                        img = Image.frombuffer("RGB", raw.size, raw.bgra, "raw", "BGRX", 0, 1)
+                        if raw.width > max_w or raw.height > max_h:
+                            img.thumbnail((max_w, max_h), resample=resample)
+
+                        if self.show_cursor and pyautogui is not None:
+                            mx, my = pyautogui.position()
+                            if (
+                                mon["left"] <= mx < mon["left"] + raw.width
+                                and mon["top"] <= my < mon["top"] + raw.height
+                            ):
+                                scale_x = img.width / raw.width
+                                scale_y = img.height / raw.height
+                                cx = max(0, min(img.width - 1, int((mx - mon["left"]) * scale_x)))
+                                cy = max(0, min(img.height - 1, int((my - mon["top"]) * scale_y)))
+                                draw = ImageDraw.Draw(img)
+                                draw.ellipse(
+                                    (cx - 6, cy - 6, cx + 6, cy + 6),
+                                    fill="#6f917f",
+                                    outline="#e6e7ea",
+                                    width=2,
+                                )
+
+                        buf.seek(0)
+                        buf.truncate(0)
+                        img.save(buf, format="JPEG", quality=jpg_quality, subsampling=2, optimize=False)
+                        payload = buf.getvalue()
+
+                    fps_count += 1
+                    now_p = time.perf_counter()
+                    if now_p - fps_start >= 1.0:
+                        self.fps = round(fps_count / (now_p - fps_start), 1)
+                        fps_count = 0
+                        fps_start = now_p
+
+                    with self.cond:
+                        self.latest_frame = payload
+                        self.frame_id += 1
+                        self.cond.notify_all()
+
+                    elapsed = time.perf_counter() - t0
+                    sleep_time = frame_interval - elapsed
+                    if sleep_time > 0:
+                        time.sleep(sleep_time)
+        except Exception:
+            pass
+        finally:
+            self.running = False
+            self.fps = 0.0
+            with self.cond:
+                self.cond.notify_all()
+            with _broadcaster_lock:
+                key = (self.monitor_id, self.quality_key, self.show_cursor)
+                if _broadcasters.get(key) is self:
+                    _broadcasters.pop(key, None)
+
+
+_broadcaster_lock = threading.Lock()
+_broadcasters: Dict[Tuple[int, str, bool], _StreamWorker] = {}
+
+
+def _get_broadcaster(monitor_id: int, quality_key: str, show_cursor: bool) -> _StreamWorker:
+    key = (monitor_id, quality_key, show_cursor)
+    with _broadcaster_lock:
+        worker = _broadcasters.get(key)
+        if worker is None or not worker.running:
+            worker = _StreamWorker(monitor_id, quality_key, show_cursor)
+            _broadcasters[key] = worker
+        return worker
+
+
+def _get_current_fps() -> float:
+    with _broadcaster_lock:
+        active = [w.fps for w in _broadcasters.values() if w.running and w.viewers > 0]
+        return max(active) if active else 0.0
+
+
+def gen_frames(monitor_id: int = 1, quality_key: str = "med", show_cursor: bool = True):
     if mss is None:
         return
+    worker = _get_broadcaster(monitor_id, quality_key, show_cursor)
+    with worker.cond:
+        worker.viewers += 1
+        worker.last_viewer_ts = time.monotonic()
 
-    with mss.mss() as sct:
-        mon, _ = _get_monitor(sct, monitor_id)
-        try:
-            while True:
-                t0 = time.perf_counter()
-                raw = sct.grab(mon)
-                # Direct BGRX buffer avoids Python-side BGRA->RGB conversion overhead
-                img = Image.frombuffer("RGB", raw.size, raw.bgra, "raw", "BGRX", 0, 1)
-                if raw.width > max_w or raw.height > max_h:
-                    img.thumbnail((max_w, max_h), resample=resample)
-
-                if show_cursor and pyautogui is not None:
-                    mx, my = pyautogui.position()
-                    if (
-                        mon["left"] <= mx < mon["left"] + raw.width
-                        and mon["top"] <= my < mon["top"] + raw.height
-                    ):
-                        scale_x = img.width / raw.width
-                        scale_y = img.height / raw.height
-                        cx = max(0, min(img.width - 1, int((mx - mon["left"]) * scale_x)))
-                        cy = max(0, min(img.height - 1, int((my - mon["top"]) * scale_y)))
-                        draw = ImageDraw.Draw(img)
-                        draw.ellipse(
-                            (cx - 6, cy - 6, cx + 6, cy + 6),
-                            fill="#1DB954",
-                            outline="white",
-                            width=2,
-                        )
-
-                buf = io.BytesIO()
-                img.save(buf, format="JPEG", quality=jpg_quality, subsampling=2, optimize=False)
-                yield (
-                    b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
-                    + buf.getvalue()
-                    + b"\r\n"
-                )
-                elapsed = time.perf_counter() - t0
-                sleep_time = frame_interval - elapsed
-                if sleep_time > 0:
-                    time.sleep(sleep_time)
-        except (GeneratorExit, BrokenPipeError, ConnectionResetError):
-            return
+    last_id = -1
+    try:
+        while worker.running:
+            with worker.cond:
+                if worker.frame_id == last_id:
+                    worker.cond.wait(timeout=1.0)
+                if not worker.running:
+                    break
+                if worker.frame_id == last_id or worker.latest_frame is None:
+                    continue
+                last_id = worker.frame_id
+                payload = worker.latest_frame
+            yield (
+                b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+                + payload
+                + b"\r\n"
+            )
+    except (GeneratorExit, BrokenPipeError, ConnectionResetError):
+        return
+    finally:
+        with worker.cond:
+            worker.viewers = max(0, worker.viewers - 1)
+            worker.last_viewer_ts = time.monotonic()
 
 
 @app.get("/video_feed", dependencies=[Depends(require_auth)])
@@ -425,8 +639,9 @@ def video_feed(
 ):
     if mss is None:
         raise HTTPException(status_code=503, detail="Screen capture unavailable")
+    q_key = quality if quality in QUALITY_PRESETS else "med"
     return StreamingResponse(
-        gen_frames(monitor_id=monitor, quality_key=quality, show_cursor=bool(cursor)),
+        gen_frames(monitor_id=monitor, quality_key=q_key, show_cursor=bool(cursor)),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -454,8 +669,19 @@ def take_screenshot(monitor: int = Query(default=1, ge=0)):
 # ---------------------------------------------------------------------------
 @app.get("/api/stats", dependencies=[Depends(require_auth)])
 def get_stats():
+    clients = _list_clients_snapshot()
+    fps = _get_current_fps()
     if psutil is None:
-        return {"battery": "N/A", "cpu": 0, "ram": 0, "brightness": None}
+        return {
+            "battery": "N/A",
+            "cpu": 0,
+            "ram": 0,
+            "brightness": None,
+            "fps": fps,
+            "clients": len(clients),
+            "max_clients": MAX_CLIENTS,
+            "encoder": "opencv" if CV2_OK else "pillow",
+        }
     bat = psutil.sensors_battery()
     b_str = f"{round(bat.percent)}%{'⚡' if bat.power_plugged else ''}" if bat else "AC"
     bright = None
@@ -471,6 +697,10 @@ def get_stats():
         "cpu": round(psutil.cpu_percent(), 1),
         "ram": round(psutil.virtual_memory().percent, 1),
         "brightness": bright,
+        "fps": fps,
+        "clients": len(clients),
+        "max_clients": MAX_CLIENTS,
+        "encoder": "opencv" if CV2_OK else "pillow",
     }
 
 
@@ -608,6 +838,21 @@ async def ws_end(ws: WebSocket):
     if not _token_valid(candidate):
         await ws.close(code=1008)
         return
+
+    client_id = secrets.token_hex(4)
+    client_ip = ws.client.host if ws.client else "unknown"
+    client_dev = _parse_device_label(ws.headers.get("user-agent", ""))
+    with _clients_lock:
+        if len(_active_clients) >= MAX_CLIENTS:
+            await ws.close(code=4003, reason=f"Max {MAX_CLIENTS} devices connected")
+            return
+        _active_clients[client_id] = {
+            "id": client_id,
+            "ip": client_ip,
+            "device": client_dev,
+            "connected_at": time.strftime("%H:%M:%S"),
+            "ws": ws,
+        }
 
     await ws.accept()
     bmap = (
@@ -753,6 +998,8 @@ async def ws_end(ws: WebSocket):
     except (WebSocketDisconnect, Exception):
         pass
     finally:
+        with _clients_lock:
+            _active_clients.pop(client_id, None)
         if GAMEPAD_OK and gamepad is not None:
             try:
                 gamepad.reset()
@@ -1057,6 +1304,8 @@ if __name__ == "__main__":
     print(f"=== PocketPilot Host ({platform.system()}) ===")
     if IS_FROZEN:
         print("Mode: Standalone Executable")
+    print(f"Max simultaneous devices: {MAX_CLIENTS}")
+    print(f"Stream encoder: {'OpenCV (fast)' if CV2_OK else 'Pillow (install opencv-python-headless for faster 60fps Ultra)'}")
     if IS_MAC:
         print("macOS tip: Grant Accessibility & Screen Recording permissions in System Settings > Privacy & Security.")
 

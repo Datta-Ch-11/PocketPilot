@@ -1,3 +1,5 @@
+import asyncio
+import fractions
 import hmac
 import io
 import os
@@ -10,7 +12,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Set, Tuple
 
 from fastapi import (
     Cookie,
@@ -28,6 +30,18 @@ from fastapi import (
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageDraw
 from pydantic import BaseModel, Field
+
+try:
+    from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+    from av import VideoFrame
+
+    WEBRTC_OK = True
+except Exception:
+    RTCPeerConnection = None
+    RTCSessionDescription = None
+    VideoStreamTrack = object  # type: ignore[assignment,misc]
+    VideoFrame = None
+    WEBRTC_OK = False
 
 try:
     import cv2
@@ -141,6 +155,18 @@ class BrightnessPayload(BaseModel):
 
 class ShutdownPayload(BaseModel):
     minutes: int = Field(15, ge=1, le=1440)
+
+
+class WebRTCOfferPayload(BaseModel):
+    sdp: str
+    type: str
+    monitor: int = 1
+    quality: str = "high"
+    cursor: int = 0
+
+
+class WebRTCClosePayload(BaseModel):
+    id: str
 
 
 # ---------------------------------------------------------------------------
@@ -308,6 +334,7 @@ def auth_check(
         "features": {
             "gamepad": GAMEPAD_OK,
             "screen": mss is not None,
+            "webrtc": WEBRTC_OK and mss is not None,
             "clipboard": pyperclip is not None,
             "brightness": sbc is not None,
             "windows": gw is not None,
@@ -593,9 +620,12 @@ def _get_broadcaster(monitor_id: int, quality_key: str, show_cursor: bool) -> _S
 
 
 def _get_current_fps() -> float:
+    fps_vals = []
     with _broadcaster_lock:
-        active = [w.fps for w in _broadcasters.values() if w.running and w.viewers > 0]
-        return max(active) if active else 0.0
+        fps_vals.extend(w.fps for w in _broadcasters.values() if w.running and w.viewers > 0)
+    with _webrtc_lock:
+        fps_vals.extend(w.fps for w in _webrtc_raw_workers.values() if w.running and w.viewers > 0)
+    return max(fps_vals) if fps_vals else 0.0
 
 
 def gen_frames(monitor_id: int = 1, quality_key: str = "med", show_cursor: bool = True):
@@ -649,6 +679,245 @@ def video_feed(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# WebRTC High-FPS Video Streaming (aiortc + PyAV, automatic MJPEG fallback)
+# ---------------------------------------------------------------------------
+_webrtc_lock = threading.Lock()
+_webrtc_raw_workers: Dict[Tuple[int, str, bool], "_RawFrameWorker"] = {}
+_webrtc_pcs: Dict[str, object] = {}
+
+
+class _RawFrameWorker:
+    """Single mss capture thread producing av.VideoFrame shared by all WebRTC peers."""
+
+    def __init__(self, monitor_id: int, quality_key: str, show_cursor: bool):
+        self.monitor_id = monitor_id
+        self.quality_key = quality_key
+        self.show_cursor = show_cursor
+        self.cond = threading.Condition()
+        self.latest_frame: Optional[object] = None
+        self.frame_id = 0
+        self.viewers = 0
+        self.last_viewer_ts = time.monotonic()
+        self.fps = 0.0
+        self.running = True
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        preset = QUALITY_PRESETS.get(self.quality_key, QUALITY_PRESETS["high"])
+        max_w, max_h = preset["width"], preset["height"]
+        frame_interval = 1.0 / max(1, preset["fps"])
+        resample = getattr(Image, "Resampling", Image).BILINEAR
+
+        if mss is None or VideoFrame is None:
+            self.running = False
+            return
+
+        fps_count = 0
+        fps_start = time.perf_counter()
+
+        try:
+            with mss.mss() as sct:
+                mon, _ = _get_monitor(sct, self.monitor_id)
+                while self.running:
+                    with self.cond:
+                        if self.viewers <= 0 and (time.monotonic() - self.last_viewer_ts) > 2.5:
+                            break
+
+                    t0 = time.perf_counter()
+                    raw = sct.grab(mon)
+
+                    if CV2_OK and cv2 is not None and np is not None:
+                        frame = np.frombuffer(raw.bgra, dtype=np.uint8).reshape((raw.height, raw.width, 4))
+                        bgr = frame[:, :, :3]
+                        scale = min(1.0, max_w / raw.width, max_h / raw.height)
+                        # Ensure even dimensions for H.264 / VP8 encoders
+                        new_w = max(2, int(raw.width * scale) & ~1)
+                        new_h = max(2, int(raw.height * scale) & ~1)
+                        if new_w != raw.width or new_h != raw.height:
+                            bgr = cv2.resize(bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+                        if self.show_cursor and pyautogui is not None:
+                            mx, my = pyautogui.position()
+                            if (
+                                mon["left"] <= mx < mon["left"] + raw.width
+                                and mon["top"] <= my < mon["top"] + raw.height
+                            ):
+                                cx = max(0, min(new_w - 1, int((mx - mon["left"]) * (new_w / raw.width))))
+                                cy = max(0, min(new_h - 1, int((my - mon["top"]) * (new_h / raw.height))))
+                                if not bgr.flags.writeable:
+                                    bgr = bgr.copy()
+                                cv2.circle(bgr, (cx, cy), 6, (127, 145, 111), -1)
+                                cv2.circle(bgr, (cx, cy), 6, (230, 231, 234), 2)
+                        vf = VideoFrame.from_ndarray(bgr, format="bgr24")
+                    else:
+                        img = Image.frombuffer("RGB", raw.size, raw.bgra, "raw", "BGRX", 0, 1)
+                        scale = min(1.0, max_w / raw.width, max_h / raw.height)
+                        new_w = max(2, int(raw.width * scale) & ~1)
+                        new_h = max(2, int(raw.height * scale) & ~1)
+                        if new_w != raw.width or new_h != raw.height:
+                            img = img.resize((new_w, new_h), resample=resample)
+                        if self.show_cursor and pyautogui is not None:
+                            mx, my = pyautogui.position()
+                            if (
+                                mon["left"] <= mx < mon["left"] + raw.width
+                                and mon["top"] <= my < mon["top"] + raw.height
+                            ):
+                                cx = max(0, min(new_w - 1, int((mx - mon["left"]) * (new_w / raw.width))))
+                                cy = max(0, min(new_h - 1, int((my - mon["top"]) * (new_h / raw.height))))
+                                draw = ImageDraw.Draw(img)
+                                draw.ellipse(
+                                    (cx - 6, cy - 6, cx + 6, cy + 6),
+                                    fill="#6f917f",
+                                    outline="#e6e7ea",
+                                    width=2,
+                                )
+                        vf = VideoFrame.from_image(img)
+
+                    fps_count += 1
+                    now_p = time.perf_counter()
+                    if now_p - fps_start >= 1.0:
+                        self.fps = round(fps_count / (now_p - fps_start), 1)
+                        fps_count = 0
+                        fps_start = now_p
+
+                    with self.cond:
+                        self.latest_frame = vf
+                        self.frame_id += 1
+                        self.cond.notify_all()
+
+                    elapsed = time.perf_counter() - t0
+                    sleep_time = frame_interval - elapsed
+                    if sleep_time > 0:
+                        time.sleep(sleep_time)
+        except Exception:
+            pass
+        finally:
+            self.running = False
+            self.fps = 0.0
+            with self.cond:
+                self.cond.notify_all()
+            with _webrtc_lock:
+                key = (self.monitor_id, self.quality_key, self.show_cursor)
+                if _webrtc_raw_workers.get(key) is self:
+                    _webrtc_raw_workers.pop(key, None)
+
+
+def _get_raw_worker(monitor_id: int, quality_key: str, show_cursor: bool) -> _RawFrameWorker:
+    key = (monitor_id, quality_key, show_cursor)
+    with _webrtc_lock:
+        worker = _webrtc_raw_workers.get(key)
+        if worker is None or not worker.running:
+            worker = _RawFrameWorker(monitor_id, quality_key, show_cursor)
+            _webrtc_raw_workers[key] = worker
+        return worker
+
+
+if WEBRTC_OK:
+    class ScreenVideoTrack(VideoStreamTrack):  # type: ignore[valid-type,misc]
+        kind = "video"
+
+        def __init__(self, monitor_id: int, quality_key: str, show_cursor: bool):
+            super().__init__()
+            self._worker = _get_raw_worker(monitor_id, quality_key, show_cursor)
+            self._target_fps = QUALITY_PRESETS.get(quality_key, QUALITY_PRESETS["high"])["fps"]
+            self._last_id = -1
+            self._start_ts: Optional[float] = None
+            self._stopped = False
+            with self._worker.cond:
+                self._worker.viewers += 1
+                self._worker.last_viewer_ts = time.monotonic()
+
+        async def recv(self):
+            loop = asyncio.get_running_loop()
+            if self._start_ts is None:
+                self._start_ts = time.monotonic()
+
+            def _wait_frame():
+                with self._worker.cond:
+                    if self._worker.frame_id == self._last_id and self._worker.running:
+                        self._worker.cond.wait(timeout=0.5)
+                    return self._worker.frame_id, self._worker.latest_frame, self._worker.viewers
+
+            fid, vf, viewer_count = await loop.run_in_executor(None, _wait_frame)
+            if vf is None:
+                raise RuntimeError("Screen capture stream ended")
+            self._last_id = fid
+            # Avoid mutating shared frame pts when multiple WebRTC peers watch simultaneously
+            if viewer_count > 1:
+                vf = VideoFrame.from_ndarray(vf.to_ndarray(format="bgr24"), format="bgr24")
+            pts = int((time.monotonic() - self._start_ts) * 90000)
+            vf.pts = pts
+            vf.time_base = fractions.Fraction(1, 90000)
+            return vf
+
+        def stop(self):
+            if not self._stopped:
+                self._stopped = True
+                with self._worker.cond:
+                    self._worker.viewers = max(0, self._worker.viewers - 1)
+                    self._worker.last_viewer_ts = time.monotonic()
+            super().stop()
+
+
+@app.post("/api/webrtc/offer", dependencies=[Depends(require_auth)])
+async def webrtc_offer(p: WebRTCOfferPayload):
+    if not WEBRTC_OK or RTCPeerConnection is None or RTCSessionDescription is None:
+        raise HTTPException(status_code=503, detail="WebRTC unavailable (install aiortc and av)")
+    if mss is None:
+        raise HTTPException(status_code=503, detail="Screen capture unavailable")
+
+    q_key = p.quality if p.quality in QUALITY_PRESETS else "high"
+    pc_id = secrets.token_hex(6)
+    pc = RTCPeerConnection()
+    track = ScreenVideoTrack(p.monitor, q_key, bool(p.cursor))
+    pc.addTrack(track)
+    _webrtc_pcs[pc_id] = pc
+
+    @pc.on("connectionstatechange")
+    async def on_state_change():
+        if pc.connectionState in ("failed", "closed", "disconnected"):
+            track.stop()
+            _webrtc_pcs.pop(pc_id, None)
+            try:
+                await pc.close()
+            except Exception:
+                pass
+
+    offer = RTCSessionDescription(sdp=p.sdp, type=p.type)
+    await pc.setRemoteDescription(offer)
+    answer = await pc.createAnswer()
+    await pc.setLocalDescription(answer)
+
+    return {
+        "id": pc_id,
+        "sdp": pc.localDescription.sdp,
+        "type": pc.localDescription.type,
+    }
+
+
+@app.post("/api/webrtc/close", dependencies=[Depends(require_auth)])
+async def webrtc_close(p: WebRTCClosePayload):
+    pc = _webrtc_pcs.pop(p.id, None)
+    if pc is not None:
+        try:
+            await pc.close()  # type: ignore[union-attr]
+        except Exception:
+            pass
+    return {"ok": True}
+
+
+@app.on_event("shutdown")
+async def _shutdown_webrtc():
+    pcs = list(_webrtc_pcs.values())
+    _webrtc_pcs.clear()
+    for pc in pcs:
+        try:
+            await pc.close()  # type: ignore[union-attr]
+        except Exception:
+            pass
 
 
 @app.get("/api/screenshot", dependencies=[Depends(require_auth)])
@@ -1305,7 +1574,8 @@ if __name__ == "__main__":
     if IS_FROZEN:
         print("Mode: Standalone Executable")
     print(f"Max simultaneous devices: {MAX_CLIENTS}")
-    print(f"Stream encoder: {'OpenCV (fast)' if CV2_OK else 'Pillow (install opencv-python-headless for faster 60fps Ultra)'}")
+    print(f"Stream encoder: {'OpenCV (fast)' if CV2_OK else 'Pillow (install opencv-python-headless for faster JPEG)'}")
+    print(f"WebRTC (60fps): {'enabled (aiortc)' if WEBRTC_OK else 'unavailable — using MJPEG fallback (pip install aiortc av)'}")
     if IS_MAC:
         print("macOS tip: Grant Accessibility & Screen Recording permissions in System Settings > Privacy & Security.")
 

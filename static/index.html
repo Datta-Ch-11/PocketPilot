@@ -287,7 +287,8 @@
       border: 1px solid var(--border);
       background: #0e0f11;
     }
-    #sfeed { width: 100%; display: block; touch-action: manipulation; }
+    #sfeed, #vfeed { width: 100%; display: block; touch-action: manipulation; }
+    #vfeed { background: #0e0f11; }
     #pad {
       width: 100%;
       height: 170px;
@@ -447,7 +448,8 @@
       background: #000;
       cursor: crosshair;
     }
-    body.desktop-mode #sfeed {
+    body.desktop-mode #sfeed,
+    body.desktop-mode #vfeed {
       width: 100%;
       max-height: calc(100vh - 200px);
       object-fit: contain;
@@ -467,7 +469,8 @@
       align-items: center;
       justify-content: center;
     }
-    #sbox.maximised #sfeed {
+    #sbox.maximised #sfeed,
+    #sbox.maximised #vfeed {
       width: 100vw;
       height: 100vh;
       max-height: 100vh;
@@ -560,6 +563,10 @@
       </div>
       <div class="row mb8">
         <select id="msel" onchange="onMonitorChange()"></select>
+        <select id="tsel" style="max-width:118px" onchange="onTransportChange()" title="Streaming protocol">
+          <option value="webrtc" selected>WebRTC</option>
+          <option value="mjpeg">MJPEG</option>
+        </select>
         <select id="qsel" style="max-width:190px" onchange="onQualityChange()">
           <option value="low">Low (540p • 15fps)</option>
           <option value="med" selected>Med (720p • 25fps)</option>
@@ -568,6 +575,10 @@
         </select>
       </div>
       <div id="sbox">
+        <video id="vfeed" autoplay playsinline muted style="display:none"
+               onclick="tapScr(event, 'left')"
+               ondblclick="tapScr(event, 'double')"
+               oncontextmenu="event.preventDefault(); tapScr(event, 'right')"></video>
         <img id="sfeed" alt="Live PC screen"
              onclick="tapScr(event, 'left')"
              ondblclick="tapScr(event, 'double')"
@@ -904,9 +915,16 @@
         const res = await fetch('/api/auth/check', { credentials: 'same-origin' });
         const d = await res.json();
         const f = d.features || {};
+        webrtcAvailable = !!f.webrtc && typeof RTCPeerConnection !== 'undefined';
+        const tsel = document.getElementById('tsel');
+        if (tsel) {
+          const savedT = localStorage.getItem('pp_transport');
+          if (savedT === 'mjpeg' || savedT === 'webrtc') tsel.value = savedT;
+          if (!webrtcAvailable) tsel.value = 'mjpeg';
+        }
         document.getElementById('featInfo').innerText =
           `Host: ${f.platform || '?'} • Screen: ${f.screen ? 'OK' : 'Off'} • ` +
-          `Gamepad: ${f.gamepad ? 'OK' : 'Off'} • Clipboard: ${f.clipboard ? 'OK' : 'Off'}`;
+          `WebRTC: ${f.webrtc ? 'OK' : 'Off'} • Gamepad: ${f.gamepad ? 'OK' : 'Off'} • Clipboard: ${f.clipboard ? 'OK' : 'Off'}`;
         document.getElementById('gpWarn').classList.toggle('show', !f.gamepad);
         if (d.authenticated) {
           authenticated = true;
@@ -1122,18 +1140,184 @@
       } catch (e) {}
     }
 
-    function startScreen() {
-      scrOn = true;
+    // WebRTC state (with automatic MJPEG fallback)
+    let webrtcAvailable = false;
+    let rtcPc = null;
+    let rtcId = null;
+    let rtcStatsTimer = null;
+    let rtcPrevBytes = 0;
+    let rtcPrevTs = 0;
+    let webrtcStatsActive = false;
+
+    function stopWebRTC() {
+      webrtcStatsActive = false;
+      if (rtcStatsTimer) { clearInterval(rtcStatsTimer); rtcStatsTimer = null; }
+      rtcPrevBytes = 0;
+      rtcPrevTs = 0;
+      const oldId = rtcId;
+      rtcId = null;
+      if (rtcPc) {
+        try { rtcPc.close(); } catch (e) {}
+        rtcPc = null;
+      }
+      const v = document.getElementById('vfeed');
+      if (v) {
+        v.srcObject = null;
+        v.style.display = 'none';
+      }
+      if (oldId) {
+        fetch('/api/webrtc/close', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ id: oldId })
+        }).catch(() => {});
+      }
+    }
+
+    function startMJPEG(mon, q, cur) {
+      stopWebRTC();
       const b = document.getElementById('sbox');
       const i = document.getElementById('sfeed');
+      const v = document.getElementById('vfeed');
+      if (v) v.style.display = 'none';
+      b.style.display = 'block';
+      i.style.display = 'block';
+      i.src = `/video_feed?monitor=${encodeURIComponent(mon)}&quality=${encodeURIComponent(q)}&cursor=${cur}&t=${Date.now()}`;
+    }
+
+    async function startWebRTC(mon, q, cur) {
+      stopWebRTC();
+      const b = document.getElementById('sbox');
+      const i = document.getElementById('sfeed');
+      const v = document.getElementById('vfeed');
+      b.style.display = 'block';
+      i.src = '';
+      i.style.display = 'none';
+      v.style.display = 'block';
+
+      try {
+        const pc = new RTCPeerConnection({ iceServers: [] });
+        rtcPc = pc;
+        pc.addTransceiver('video', { direction: 'recvonly' });
+
+        pc.ontrack = (ev) => {
+          if (pc !== rtcPc) return;
+          if (ev.streams && ev.streams[0]) {
+            v.srcObject = ev.streams[0];
+          } else {
+            const ms = new MediaStream([ev.track]);
+            v.srcObject = ms;
+          }
+          v.play().catch(() => {});
+        };
+
+        pc.onconnectionstatechange = () => {
+          if (pc !== rtcPc) return;
+          if (pc.connectionState === 'connected') {
+            webrtcStatsActive = true;
+            setStatus('Connected (WebRTC)');
+          } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+            setStatus('WebRTC interrupted — falling back to MJPEG', true);
+            startMJPEG(mon, q, cur);
+          }
+        };
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+
+        // Wait briefly for local ICE candidates on LAN
+        await new Promise((resolve) => {
+          if (pc.iceGatheringState === 'complete') return resolve();
+          const timer = setTimeout(resolve, 400);
+          pc.addEventListener('icegatheringstatechange', () => {
+            if (pc.iceGatheringState === 'complete') {
+              clearTimeout(timer);
+              resolve();
+            }
+          });
+        });
+
+        const res = await apiFetch('/api/webrtc/offer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sdp: pc.localDescription.sdp,
+            type: pc.localDescription.type,
+            monitor: parseInt(mon, 10),
+            quality: q,
+            cursor: parseInt(cur, 10)
+          })
+        });
+        if (!res.ok) throw new Error('WebRTC offer rejected');
+        const ans = await res.json();
+        if (pc !== rtcPc) {
+          fetch('/api/webrtc/close', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ id: ans.id })
+          }).catch(() => {});
+          return;
+        }
+        rtcId = ans.id;
+        await pc.setRemoteDescription(new RTCSessionDescription({ sdp: ans.sdp, type: ans.type }));
+
+        rtcStatsTimer = setInterval(async () => {
+          if (!rtcPc || pc !== rtcPc) return;
+          try {
+            const stats = await pc.getStats();
+            let fps = null;
+            let bytes = null;
+            let ts = null;
+            stats.forEach(rep => {
+              if (rep.type === 'inbound-rtp' && rep.kind === 'video') {
+                if (typeof rep.framesPerSecond === 'number') fps = rep.framesPerSecond;
+                if (typeof rep.bytesReceived === 'number') bytes = rep.bytesReceived;
+                if (typeof rep.timestamp === 'number') ts = rep.timestamp;
+              }
+            });
+            const pill = document.getElementById('fpsPill');
+            if (pill && (fps !== null || bytes !== null)) {
+              webrtcStatsActive = true;
+              let mbpsTxt = '';
+              if (bytes !== null && ts !== null && rtcPrevTs > 0 && ts > rtcPrevTs) {
+                const mbps = ((bytes - rtcPrevBytes) * 8) / ((ts - rtcPrevTs) * 1000);
+                if (mbps >= 0) mbpsTxt = ` • ${mbps.toFixed(1)} Mbps`;
+              }
+              if (bytes !== null && ts !== null) {
+                rtcPrevBytes = bytes;
+                rtcPrevTs = ts;
+              }
+              const fpsTxt = fps !== null ? `${Math.round(fps)} fps` : '-- fps';
+              pill.innerText = `${fpsTxt}${mbpsTxt}`;
+            }
+          } catch (e) {}
+        }, 1000);
+      } catch (err) {
+        setStatus('WebRTC unavailable — using MJPEG fallback');
+        const tsel = document.getElementById('tsel');
+        if (tsel && !webrtcAvailable) tsel.value = 'mjpeg';
+        startMJPEG(mon, q, cur);
+      }
+    }
+
+    function startScreen() {
+      scrOn = true;
       const btn = document.getElementById('sbtn');
       const mon = document.getElementById('msel').value || 1;
       const q = document.getElementById('qsel').value || 'med';
       const cur = document.getElementById('cursorToggle').checked ? 1 : 0;
-      b.style.display = 'block';
-      i.src = `/video_feed?monitor=${encodeURIComponent(mon)}&quality=${encodeURIComponent(q)}&cursor=${cur}&t=${Date.now()}`;
+      const transport = (document.getElementById('tsel')?.value) || 'webrtc';
+
+      if (transport === 'webrtc' && webrtcAvailable) {
+        startWebRTC(mon, q, cur);
+      } else {
+        startMJPEG(mon, q, cur);
+      }
+
       if (btn) {
-        btn.innerText = '⏹ Stop Screen';
+        btn.innerText = 'Stop Screen';
         btn.classList.remove('acc');
         btn.classList.add('dng');
       }
@@ -1142,13 +1326,16 @@
     function stopScreen(force = false) {
       if (!force && desktopMode && authenticated && view === 'std') return;
       scrOn = false;
+      stopWebRTC();
       const b = document.getElementById('sbox');
       const i = document.getElementById('sfeed');
       const btn = document.getElementById('sbtn');
       i.src = '';
       b.style.display = 'none';
+      const pill = document.getElementById('fpsPill');
+      if (pill) pill.innerText = '-- fps';
       if (btn) {
-        btn.innerText = '👁️ Live Screen';
+        btn.innerText = 'Live Screen';
         btn.classList.remove('dng');
         btn.classList.add('acc');
       }
@@ -1157,6 +1344,12 @@
     function togScr() {
       if (scrOn) stopScreen();
       else startScreen();
+    }
+
+    function onTransportChange() {
+      const val = document.getElementById('tsel')?.value || 'webrtc';
+      localStorage.setItem('pp_transport', val);
+      if (scrOn || desktopMode) startScreen();
     }
 
     function onMonitorChange() { if (scrOn || desktopMode) startScreen(); }
@@ -1209,7 +1402,7 @@
       });
     }
 
-    document.getElementById('sfeed').addEventListener('wheel', e => {
+    function onFeedWheel(e) {
       if (!desktopMode || !scrOn) return;
       e.preventDefault();
       const mult = e.deltaMode === 1 ? 32 : (e.deltaMode === 2 ? 400 : 1);
@@ -1223,7 +1416,10 @@
       if (!scrollTimer) {
         scrollTimer = setTimeout(flushScroll, 30);
       }
-    }, { passive: false });
+    }
+
+    document.getElementById('sfeed').addEventListener('wheel', onFeedWheel, { passive: false });
+    document.getElementById('vfeed').addEventListener('wheel', onFeedWheel, { passive: false });
 
     // Direct live keyboard forwarding in Desktop Control Mode
     const KEY_MAP = {
@@ -1291,7 +1487,7 @@
           document.getElementById('sd').innerText = `${d.clients}/${d.max_clients}`;
         }
         const fpsPill = document.getElementById('fpsPill');
-        if (fpsPill) {
+        if (fpsPill && !webrtcStatsActive) {
           fpsPill.innerText = (d.fps && d.fps > 0) ? `${Math.round(d.fps)} fps` : '-- fps';
         }
         if (d.brightness !== null && d.brightness !== undefined) {

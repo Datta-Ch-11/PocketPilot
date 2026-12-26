@@ -51,6 +51,9 @@ def main() -> int:
         "pyperclip",
         "qrcode",
         "PIL",
+        "aiortc",
+        "aioice",
+        "av",
     ]
 
     if os_name == "Windows":

@@ -11,6 +11,8 @@ screen-brightness-control
 pydantic
 pyperclip
 python-multipart
+aiortc
+av
 
 # Optional: virtual Xbox 360 gamepad (Windows + ViGEmBus driver)
 vgamepad
